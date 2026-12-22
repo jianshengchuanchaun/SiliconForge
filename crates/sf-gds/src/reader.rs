@@ -73,13 +73,14 @@ impl<'a> Reader<'a> {
     fn points(&mut self, min: usize) -> Result<Vec<Point>, Error> {
         let pos = self.pos;
         let bytes = self.take(XY)?;
-        if !bytes.len().is_multiple_of(8) || bytes.len() / 8 < min {
+        let (coords, partial) = bytes.as_chunks::<8>();
+        if !partial.is_empty() || coords.len() < min {
             return Err(Error::Invalid(
                 pos,
                 format!("expected at least {min} XY pairs"),
             ));
         }
-        Ok(bytes.chunks_exact(8).map(point).collect())
+        Ok(coords.iter().map(|pair| point(pair)).collect())
     }
 
     fn boundary(&mut self, cell: &mut Cell) -> Result<Element, Error> {
@@ -329,7 +330,9 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Error> {
     let units = r.fixed::<16>(UNITS)?;
     // A positive normalized REAL8 has a clear sign and a nonzero leading hex digit.
     if units
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .any(|u| u[0] & 0x80 != 0 || u[1] & 0xf0 == 0)
     {
         return Err(Error::Invalid(

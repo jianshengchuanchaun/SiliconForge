@@ -29,7 +29,7 @@ Open a GDSII file, explore cells and layers, measure distances, draw boxes, move
 
 ## CLI
 
-Run from an extracted bundle. On Windows, prefix each command with `.\\` and use the `.exe` suffix.
+Run from an extracted bundle. On Windows, prefix each command with `.\` and use the `.exe` suffix.
 
 ```sh
 ./siliconforge inspect examples/matrix.gds

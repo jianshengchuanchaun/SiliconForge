@@ -20,10 +20,10 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Linux graphics and display
@@ -56,7 +56,7 @@ jobs:
         run: cargo build --workspace --release --locked
       - name: Package native binaries, licenses and samples
         run: python scripts/package.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: SiliconForge-${{ runner.os }}-x64
           path: |
