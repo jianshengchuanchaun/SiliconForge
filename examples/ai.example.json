@@ -1,0 +1,32 @@
+{
+  "models": [
+    {
+      "id": "small",
+      "model": "local-small",
+      "endpoint": "http://127.0.0.1:8081/v1/chat/completions",
+      "role": "Summarize the evidence and identify missing data."
+    },
+    {
+      "id": "large",
+      "model": "local-large",
+      "endpoint": "http://127.0.0.1:8082/v1/chat/completions",
+      "role": "Review assumptions, edge cases and verification steps."
+    }
+  ],
+  "default": "small",
+  "basic": "small",
+  "complex": "large",
+  "participants": [
+    "small",
+    "large"
+  ],
+  "moderator": "large",
+  "rounds": 2,
+  "timeout_secs": 120,
+  "max_tokens": 512,
+  "complex_chars": 240,
+  "complex_keywords": [
+    "floorplan",
+    "布局规划"
+  ]
+}

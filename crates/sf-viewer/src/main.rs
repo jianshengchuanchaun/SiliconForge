@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod assistant;
 mod canvas;
 mod panels;
 mod scene;
@@ -40,6 +41,7 @@ enum Tool {
 }
 
 struct App {
+    assistant: assistant::Assistant,
     editor: Editor,
     name: String,
     cell: CellId,
@@ -100,6 +102,7 @@ impl App {
             .collect();
         let saved = doc.encode();
         Self {
+            assistant: Default::default(),
             editor: Editor::new(doc),
             cell,
             name,
@@ -124,6 +127,10 @@ impl App {
             search: String::new(),
             saved,
         }
+    }
+    fn replace_doc(&mut self, mut next: Self) {
+        next.assistant = self.assistant.fresh();
+        *self = next;
     }
     fn demo() -> Self {
         Self::from_doc(decode(DEMO).expect("bundled GDS"), "array-core.gds".into())
@@ -152,13 +159,13 @@ impl App {
             }
             Ok(doc) => {
                 if self.can_discard() {
-                    *self = Self::from_doc(
+                    self.replace_doc(Self::from_doc(
                         doc,
                         path.file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
                             .into_owned(),
-                    );
+                    ));
                 }
             }
         }
@@ -321,6 +328,7 @@ impl eframe::App for App {
         }
         self.shortcuts(ctx);
         self.panels(ctx);
+        self.assistant.show(ctx, self.editor.document(), &self.cell);
         self.canvas(ctx);
         if let Some(msg) = &self.error {
             let mut open = true;
@@ -351,6 +359,7 @@ fn main() -> eframe::Result {
         "SiliconForge  ·  Layout Editor",
         options,
         Box::new(|cc| {
+            assistant::fonts(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let mut style = (*cc.egui_ctx.style()).clone();
             style.visuals = egui::Visuals::dark();
@@ -371,8 +380,16 @@ fn main() -> eframe::Result {
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
             cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
             let mut app = App::demo();
-            if let Some(path) = std::env::args_os().nth(1) {
-                app.load(path.into());
+            let mut args = std::env::args_os().skip(1);
+            while let Some(arg) = args.next() {
+                if arg == "--ai-config" {
+                    app.assistant.open = true;
+                    if let Some(p) = args.next() {
+                        app.assistant.load(p.as_ref());
+                    }
+                } else {
+                    app.load(arg.into());
+                }
             }
             Ok(Box::new(app))
         }),

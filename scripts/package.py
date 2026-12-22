@@ -57,12 +57,21 @@ def main():
         folder.mkdir()
         for binary in ("siliconforge", "siliconforge-viewer"):
             shutil.copy2(ROOT / "target" / "release" / (binary + exe), folder)
-        for f in ["README.md", "LICENSE", "Cargo.lock", "commands.json", "VALIDATION.md", "ARCHITECTURE.md", "ROADMAP.md"]:
+        for f in ["README.md", "README.zh-CN.md", "LICENSE", "Cargo.lock", "commands.json", "VALIDATION.md", "ARCHITECTURE.md", "ROADMAP.md"]:
             shutil.copy2(ROOT / f, folder)
-        shutil.copytree(ROOT / "examples", folder / "examples")
-        shutil.copytree(ROOT / "docs", folder / "docs")
+        # Allowlist public files. A developer's profiles and layouts stay private.
+        (folder / "examples/roundtrip").mkdir(parents=True)
+        for name in ("array-core", "angles", "matrix", "pair", "tagged"):
+            for base in ("examples", "examples/roundtrip"):
+                shutil.copy2(ROOT / base / (name + ".gds"), folder / base)
+        for name in ("klayout-report.json", "ai.single.json", "ai.example.json", "ai.openai.json", "ai.cloud.json"):
+            shutil.copy2(ROOT / "examples" / name, folder / "examples")
+        (folder / "docs").mkdir()
+        for name in ("viewer.png", "assistant.png"):
+            shutil.copy2(ROOT / "docs" / name, folder / "docs")
         (folder / "scripts").mkdir()
         shutil.copy2(ROOT / "scripts" / "verify_klayout.py", folder / "scripts")
+        shutil.copy2(ROOT / "scripts" / "verify_ai.py", folder / "scripts")
         notices(folder)
         check = subprocess.check_output([folder/("siliconforge"+exe), "inspect", folder/"examples"/"array-core.gds"])
         if json.loads(check)["tool_version"] != version:

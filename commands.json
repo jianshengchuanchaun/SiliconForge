@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "executable": "siliconforge",
   "commands": [
     {
@@ -110,6 +110,116 @@
         "bytes_written": "integer"
       },
       "example": "siliconforge add-box examples/tagged.gds edited.gds MARK 44 8 -10 -15 50 65"
+    },
+    {
+      "name": "ai check",
+      "args": [
+        {
+          "name": "config",
+          "type": "path"
+        }
+      ],
+      "returns": {
+        "valid": "boolean",
+        "network_used": false,
+        "models": "array"
+      }
+    },
+    {
+      "name": "ai",
+      "args": [
+        {
+          "name": "config",
+          "type": "path"
+        },
+        {
+          "name": "mode",
+          "type": "enum",
+          "values": [
+            "single",
+            "auto",
+            "basic",
+            "complex",
+            "discuss"
+          ]
+        },
+        {
+          "name": "prompt",
+          "type": "string"
+        },
+        {
+          "name": "--model",
+          "type": "string",
+          "optional": true,
+          "requires": "single"
+        },
+        {
+          "name": "--layout",
+          "type": "path",
+          "optional": true,
+          "requires": "--cell"
+        },
+        {
+          "name": "--cell",
+          "type": "string",
+          "optional": true,
+          "requires": "--layout"
+        },
+        {
+          "name": "--allow-remote",
+          "type": "flag",
+          "optional": true,
+          "default": false
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.ai.v1",
+        "reason": "string",
+        "answer": "string",
+        "calls": "{id, model, round, phase, text, tokens, elapsed_ms}[]",
+        "advisory_only": true,
+        "verification": {
+          "drc": "NOT_RUN",
+          "lvs": "NOT_RUN"
+        }
+      }
+    },
+    {
+      "name": "mcp",
+      "args": [
+        {
+          "name": "input",
+          "type": "path"
+        },
+        {
+          "name": "--output",
+          "type": "path",
+          "optional": true
+        },
+        {
+          "name": "--config",
+          "type": "path",
+          "optional": true
+        },
+        {
+          "name": "--allow-remote",
+          "type": "flag",
+          "optional": true,
+          "requires": "--config",
+          "default": false
+        }
+      ],
+      "transport": "stdio",
+      "tools": [
+        "layout_summary",
+        "cell_summary",
+        "preview_box"
+      ],
+      "optional_tools": {
+        "--output": "save_box",
+        "--config": "ai_consult"
+      },
+      "returns": "JSON-RPC 2.0 stream"
     }
   ],
   "failure": {
@@ -123,7 +233,9 @@
         "InvalidGds",
         "InvalidHierarchy",
         "Mismatch",
-        "InvalidEdit"
+        "InvalidEdit",
+        "AI",
+        "MCP"
       ],
       "message": "string"
     }

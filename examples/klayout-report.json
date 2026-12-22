@@ -161,7 +161,7 @@
         "drc": "NOT_RUN",
         "lvs": "NOT_RUN"
       },
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "array-core": {
       "cells": {
@@ -1505,7 +1505,7 @@
         "drc": "NOT_RUN",
         "lvs": "NOT_RUN"
       },
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "matrix": {
       "cells": {
@@ -1821,7 +1821,7 @@
         "drc": "NOT_RUN",
         "lvs": "NOT_RUN"
       },
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "pair": {
       "cells": {
@@ -1927,7 +1927,7 @@
         "drc": "NOT_RUN",
         "lvs": "NOT_RUN"
       },
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "tagged": {
       "cells": {
@@ -2082,7 +2082,7 @@
         "drc": "NOT_RUN",
         "lvs": "NOT_RUN"
       },
-      "version": "0.3.0"
+      "version": "0.4.0"
     }
   },
   "reference": "klayout.db 0.30.14"

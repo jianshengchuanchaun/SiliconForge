@@ -1,0 +1,34 @@
+{
+  "models": [
+    {
+      "id": "mini",
+      "model": "gpt-5.4-mini",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "key_env": "OPENAI_API_KEY",
+      "role": "Summarize the evidence and identify missing data."
+    },
+    {
+      "id": "full",
+      "model": "gpt-5.4",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "key_env": "OPENAI_API_KEY",
+      "role": "Review assumptions, edge cases and verification steps."
+    }
+  ],
+  "default": "mini",
+  "basic": "mini",
+  "complex": "full",
+  "participants": [
+    "mini",
+    "full"
+  ],
+  "moderator": "full",
+  "rounds": 2,
+  "timeout_secs": 120,
+  "max_tokens": 1024,
+  "complex_chars": 240,
+  "complex_keywords": [
+    "floorplan",
+    "布局规划"
+  ]
+}

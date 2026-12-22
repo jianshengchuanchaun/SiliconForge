@@ -12,3 +12,8 @@ __pycache__/
 *.key
 .env.*
 /private/
+/ai.json
+*.local.json
+*.gguf
+/ai-profiles/
+/openai-api*.txt

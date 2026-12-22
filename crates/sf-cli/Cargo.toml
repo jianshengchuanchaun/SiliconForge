@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+sf-ai.workspace = true
+serde.workspace = true
 sf-core.workspace = true
 sf-gds.workspace = true
 serde_json.workspace = true

@@ -8,9 +8,11 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "siliconforge inspect [--details] INPUT.gds\nsiliconforge roundtrip INPUT.gds NEW.gds\nsiliconforge add-box INPUT.gds NEW.gds CELL LAYER DATATYPE X1 Y1 X2 Y2";
+const USAGE: &str = "siliconforge inspect [--details] INPUT.gds\nsiliconforge roundtrip INPUT.gds NEW.gds\nsiliconforge add-box INPUT.gds NEW.gds CELL LAYER DATATYPE X1 Y1 X2 Y2\nsiliconforge ai check CONFIG\nsiliconforge ai CONFIG MODE PROMPT [--model ID] [--layout INPUT.gds --cell CELL] [--allow-remote]\nsiliconforge mcp INPUT.gds [--output NEW.gds] [--config CONFIG] [--allow-remote]";
 
+mod assistant;
 mod details;
+mod mcp;
 
 fn report(document: &Document, detailed: bool) -> Value {
     let mut layers = BTreeSet::new();
@@ -63,6 +65,8 @@ fn load(path: &Path) -> Result<Document, Failure> {
 fn run() -> Result<(), Failure> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let value = match args.as_slice() {
+        [op, rest @ ..] if op == "ai" => assistant::execute(rest)?,
+        [op, rest @ ..] if op == "mcp" => return mcp::serve(rest),
         [arg] if arg == "--help" || arg == "-h" => {
             writeln!(io::stdout(), "{USAGE}").map_err(io_error)?;
             return Ok(());

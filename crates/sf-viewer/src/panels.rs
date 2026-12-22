@@ -51,8 +51,10 @@ impl App {
                     brand(ui);
                     ui.add_space(16.);
                     if ui.button("New").clicked() && self.can_discard() {
-                        *self =
-                            Self::from_doc(Editor::blank().into_document(), "untitled.gds".into());
+                        self.replace_doc(Self::from_doc(
+                            Editor::blank().into_document(),
+                            "untitled.gds".into(),
+                        ));
                     }
                     if ui
                         .button("Open…")
@@ -69,8 +71,13 @@ impl App {
                         self.save();
                     }
                     if ui.button("Demo").clicked() && self.can_discard() {
-                        *self = Self::demo();
+                        self.replace_doc(Self::demo());
                     }
+                    ui.toggle_value(
+                        &mut self.assistant.open,
+                        RichText::new("AI").strong().color(ACCENT),
+                    )
+                    .on_hover_text("Model routing and discussion");
                     ui.separator();
                     if ui
                         .add_enabled(self.editor.can_undo(), egui::Button::new("Undo"))

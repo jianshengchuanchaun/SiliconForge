@@ -30,7 +30,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0 libx11-dev libxi-dev libxrandr-dev libxcursor-dev libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y libssl-dev pkg-config xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0 libx11-dev libxi-dev libxrandr-dev libxcursor-dev libwayland-dev libxkbcommon-dev
       - name: Stable Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -40,6 +40,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo build --locked -p sf-cli
+      - name: Exercise model routing, discussion, access controls and MCP offline
+        run: python scripts/verify_ai.py
       - name: Compare fresh exports and an edit using KLayout
         run: |
           python -m pip install klayout==0.30.14
@@ -50,7 +52,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: 1
         run: |
           cargo build --locked -p sf-viewer --features capture
-          EFRAME_SCREENSHOT_TO="$PWD/linux.png" timeout 60 xvfb-run -a ./target/debug/siliconforge-viewer examples/array-core.gds
+          EFRAME_SCREENSHOT_TO="$PWD/linux.png" timeout 60 xvfb-run -a ./target/debug/siliconforge-viewer examples/array-core.gds --ai-config examples/ai.cloud.json
           test "$(stat -c%s linux.png)" -gt 10000
       - name: Build end-user programs
         run: cargo build --workspace --release --locked

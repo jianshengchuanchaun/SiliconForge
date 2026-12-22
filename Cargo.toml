@@ -1,10 +1,10 @@
 [workspace]
-members = ["crates/sf-core", "crates/sf-gds", "crates/sf-cli", "crates/sf-viewer"]
+members = ["crates/sf-core", "crates/sf-gds", "crates/sf-cli", "crates/sf-viewer", "crates/sf-ai"]
 default-members = ["crates/sf-cli"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 edition = "2024"
 publish = false
@@ -13,6 +13,8 @@ publish = false
 sf-core = { path = "crates/sf-core" }
 sf-gds = { path = "crates/sf-gds" }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+sf-ai = { path = "crates/sf-ai" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,8 +1,8 @@
-# SiliconForge v0.3.0 验证
+# SiliconForge v0.4.0 验证
 
 ## 本地验证
 
-Windows x86-64，Rust Stable 1.97.1 GNU，Rust LLD，Python 3.12，klayout.db 0.30.14。已构建 debug 和 release，运行格式检查、Clippy 全目标检查及工作区测试。37 项 Rust 测试通过。Windows 原生 OpenGL 窗口已打开并生成 [应用截图](docs/viewer.png)。实际托管构建结果见 [GitHub Actions](https://github.com/jianshengchuanchaun/SiliconForge/actions/workflows/desktop.yml)。
+Windows x86-64，Rust Stable 1.97.1 GNU，Rust LLD，Python 3.12，klayout.db 0.30.14。已构建 debug 和 release，运行格式检查、Clippy 全目标检查及工作区测试。41 项 Rust 测试通过。Windows 原生 OpenGL 窗口已打开并生成 [应用截图](docs/assistant.png)。实际托管构建结果见 [GitHub Actions](https://github.com/jianshengchuanchaun/SiliconForge/actions/workflows/desktop.yml)。
 
 | 模块 | 通过 | 覆盖 |
 | --- | ---: | --- |
@@ -10,6 +10,14 @@ Windows x86-64，Rust Stable 1.97.1 GNU，Rust LLD，Python 3.12，klayout.db 0.
 | sf-gds | 22 | 记录解析、几何往返、属性、阵列、损坏数据、编辑、撤销、重做、越界拒绝 |
 | sf-cli | 4 | JSON 摘要、明细、错误、禁止覆盖 |
 | sf-viewer | 5 | 缩放锚点、非矩形点选、层次变换、绘制与可见性、编辑操作 |
+| sf-ai | 4 | 中英文分配、手工选择、远程授权、配置错误、OpenAI 请求字段 |
+
+## 模型与 Agent
+
+- `python scripts/verify_ai.py` 使用回环 HTTP 测试服务和真实命令行程序。核对路由、首轮隔离、上一轮意见共享、汇总、密钥隔离、摘要选择、重定向拒绝、429、截断和非法响应。MCP 用例验证只读默认值、禁用工具、矩形预览、另存与防覆盖、模型咨询。
+- Windows 上另用官方 Python MCP 客户端 1.30.0 通过 stdio 初始化并枚举 3 个默认工具。读取 ARRAY_CORE 得到 807 个矩形，预览新增一个后为 808 个。
+- 本机真实推理使用 llama.cpp、[Qwen2.5 0.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) 和 Qwen3.5 4B 的 Q4_K_M 权重。仅提供合成 ARRAY_CORE 摘要。单模型回答 17 条路径，中文简单计数由 0.5B 返回 807 个矩形，复杂分析交给 4B。讨论顺序为 0.5B、4B、0.5B、4B、4B，最后一次汇总得到 807 个矩形和 17 条路径。此记录只证明这些请求的调度与结果，模型回答可能出错。
+- 另用 Windows 发布模式的命令行程序通过官方 OpenAI 接口测试公开算术问题。自动分配分别命中 `gpt-5.4-mini` 和 `gpt-5.4`。双模型讨论完成两次独立回答、两次复核和一次汇总，算术结果符合预期。云端测试不含版图，不能据此推断模型的版图分析准确率。离线检查覆盖混合配置、环境变量限制、请求格式及错误处理。CI 不下载权重，也不需要外部模型账号。
 
 ## 独立 GDSII 核对
 

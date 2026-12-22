@@ -1,0 +1,33 @@
+{
+  "models": [
+    {
+      "id": "small",
+      "model": "local-small",
+      "endpoint": "http://127.0.0.1:8081/v1/chat/completions",
+      "role": "Summarize the evidence and identify missing data."
+    },
+    {
+      "id": "openai",
+      "model": "gpt-5.4",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "key_env": "OPENAI_API_KEY",
+      "role": "Review assumptions, edge cases and verification steps."
+    }
+  ],
+  "default": "openai",
+  "basic": "small",
+  "complex": "openai",
+  "participants": [
+    "small",
+    "openai"
+  ],
+  "moderator": "openai",
+  "rounds": 2,
+  "timeout_secs": 120,
+  "max_tokens": 1024,
+  "complex_chars": 240,
+  "complex_keywords": [
+    "floorplan",
+    "布局规划"
+  ]
+}
