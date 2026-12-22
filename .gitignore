@@ -1,0 +1,14 @@
+/target/
+/.local/
+__pycache__/
+*.pyc
+.env
+/PROJECT.md
+/AGENTS.md
+/dist/
+/target-*/
+*.log
+*.pem
+*.key
+.env.*
+/private/

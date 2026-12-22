@@ -1,0 +1,131 @@
+{
+  "version": "0.3.0",
+  "executable": "siliconforge",
+  "commands": [
+    {
+      "name": "inspect",
+      "args": [
+        {
+          "name": "--details",
+          "type": "flag",
+          "optional": true,
+          "default": false
+        },
+        {
+          "name": "input",
+          "type": "path",
+          "format": "GDSII v600"
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.layout.summary.v1",
+        "dbu_m": "number",
+        "layers": "[layer, datatype_or_texttype][]",
+        "cells": "{name, top, bbox_dbu, bbox_estimated, local_rectangles, local_polygons, local_paths, local_texts, local_instances, local_arrays, local_placements, rectangle_occurrences, polygon_occurrences, path_occurrences, text_occurrences, details?}[]",
+        "electrical_semantics": "Unknown",
+        "verification": {
+          "drc": "NOT_RUN",
+          "lvs": "NOT_RUN"
+        },
+        "details_if_requested": {
+          "rectangles": "{layer, corners, properties}[]",
+          "polygons": "{layer, vertices, properties}[]",
+          "paths": "{layer, points, path_type, width, extensions, properties}[]",
+          "texts": "{layer, string, origin, presentation, path_type, width, transform, properties}[]",
+          "instances": "{target, origin, transform, array, properties}[]",
+          "transform": "{reflected: bool, degrees: number, scale: number}",
+          "array": "null | {columns, rows, column_end, row_end}",
+          "properties": "[attribute_number, value][]",
+          "length_unit": "DBU"
+        }
+      },
+      "example": "siliconforge inspect --details examples/matrix.gds"
+    },
+    {
+      "name": "roundtrip",
+      "args": [
+        {
+          "name": "input",
+          "type": "path",
+          "format": "GDSII v600"
+        },
+        {
+          "name": "output",
+          "type": "path",
+          "must_not_exist": true
+        }
+      ],
+      "returns": {
+        "operation": "roundtrip",
+        "bytes_written": "integer",
+        "snapshot_equal": "boolean"
+      },
+      "example": "siliconforge roundtrip examples/matrix.gds target/matrix-copy.gds"
+    },
+    {
+      "name": "add-box",
+      "args": [
+        {
+          "name": "input",
+          "type": "path",
+          "format": "GDSII v600"
+        },
+        {
+          "name": "output",
+          "type": "path",
+          "must_not_exist": true
+        },
+        {
+          "name": "cell",
+          "type": "string"
+        },
+        {
+          "name": "layer",
+          "type": "uint16"
+        },
+        {
+          "name": "datatype",
+          "type": "uint16"
+        },
+        {
+          "name": "x1",
+          "type": "int32 DBU"
+        },
+        {
+          "name": "y1",
+          "type": "int32 DBU"
+        },
+        {
+          "name": "x2",
+          "type": "int32 DBU"
+        },
+        {
+          "name": "y2",
+          "type": "int32 DBU"
+        }
+      ],
+      "returns": {
+        "operation": "add-box",
+        "cell": "string",
+        "bytes_written": "integer"
+      },
+      "example": "siliconforge add-box examples/tagged.gds edited.gds MARK 44 8 -10 -15 50 65"
+    }
+  ],
+  "failure": {
+    "exit_code": 1,
+    "stream": "stderr",
+    "fields": {
+      "error": [
+        "Usage",
+        "Io",
+        "Unsupported",
+        "InvalidGds",
+        "InvalidHierarchy",
+        "Mismatch",
+        "InvalidEdit"
+      ],
+      "message": "string"
+    }
+  }
+}

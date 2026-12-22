@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.gds binary
+*.png binary
+*.ico binary
