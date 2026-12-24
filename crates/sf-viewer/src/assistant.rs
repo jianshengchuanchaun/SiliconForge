@@ -124,20 +124,24 @@ impl Assistant {
                             ui.separator();
                             match result {
                                 Err(e) => {
-                                    ui.colored_label(Color32::LIGHT_RED, e);
+                                    ui.colored_label(
+                                        crate::theme::color(ui, Color32::LIGHT_RED),
+                                        e,
+                                    );
                                 }
                                 Ok(data) => {
                                     ui.strong(&self.question);
                                     if let Some(source) = data["cell_summary"]["cell"].as_str() {
                                         ui.colored_label(
-                                            MUTED,
+                                            crate::theme::color(ui, MUTED),
                                             format!("Snapshot at send time · {source}"),
                                         );
                                     }
+                                    Self::geometry_panel(ui, &data["geometry_review"]);
                                     if let Some(calls) = data["calls"].as_array() {
                                         if let Some(last) = calls.last() {
                                             ui.colored_label(
-                                                ACCENT,
+                                                crate::theme::color(ui, ACCENT),
                                                 format!(
                                                     "{}  ·  {} calls",
                                                     last["id"].as_str().unwrap_or_default(),
@@ -152,7 +156,9 @@ impl Assistant {
                                         }
                                         ui.separator();
                                         ui.label(
-                                            RichText::new("MODEL REPLIES").small().color(MUTED),
+                                            RichText::new("MODEL REPLIES")
+                                                .small()
+                                                .color(crate::theme::color(ui, MUTED)),
                                         );
                                         for (i, call) in calls.iter().enumerate() {
                                             let label = format!(
@@ -182,6 +188,70 @@ impl Assistant {
                         }
                     });
             });
+    }
+    fn geometry_panel(ui: &mut Ui, report: &Value) {
+        let e = &report["evidence"];
+        if e.is_null() {
+            return;
+        }
+        let status = report["status"].as_str().unwrap_or("UNRESOLVED");
+        let color = if matches!(status, "MATCHED" | "CORRECTED") {
+            crate::theme::color(ui, ACCENT)
+        } else {
+            crate::theme::color(ui, Color32::LIGHT_YELLOW)
+        };
+        ui.separator();
+        ui.colored_label(color, format!("Geometry · {status}"));
+        if let (Some(w), Some(h), Some(area)) = (
+            e["width_um"].as_f64(),
+            e["height_um"].as_f64(),
+            e["bbox_area_um2"].as_f64(),
+        ) {
+            ui.strong(format!("Bounds  {w:.6} × {h:.6} µm"));
+            ui.label(format!("Bounding area  {area:.6} µm²"));
+        } else {
+            ui.label("Exact dimensions unavailable");
+        }
+        ui.label(format!(
+            "Rectangles  {} local / {} recursive",
+            e["local_rectangles"], e["rectangle_occurrences"]
+        ));
+        if let Some(rounds) = report["rounds"].as_array() {
+            for r in rounds {
+                if let Some(checks) = r["checks"].as_object() {
+                    let values = checks
+                        .iter()
+                        .map(|(id, v)| format!("{} {}", id, v["status"].as_str().unwrap_or("?")))
+                        .collect::<Vec<_>>();
+                    ui.small(format!("Round {} · {}", r["round"], values.join(" / ")));
+                    for (id, check) in checks {
+                        if let Some(fields) = check["fields"].as_object() {
+                            let flagged = fields
+                                .iter()
+                                .filter_map(|(f, x)| match x.as_str() {
+                                    Some("MISMATCH") => Some(format!("{f} ≠ reference")),
+                                    Some("UNSUPPORTED") => Some(format!("{f} unavailable")),
+                                    Some("MISSING") => Some(format!("{f} missing")),
+                                    _ => None,
+                                })
+                                .collect::<Vec<_>>();
+                            if !flagged.is_empty() {
+                                ui.small(format!("{id} · {}", flagged.join(", ")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ui.small(format!(
+            "Moderator · {}",
+            report["moderator_check"]["status"].as_str().unwrap_or("?")
+        ));
+        ui.colored_label(
+            crate::theme::color(ui, MUTED),
+            "Numeric fields only · DRC / LVS not run · Human approval pending",
+        );
+        ui.separator();
     }
     fn controls(&mut self, ui: &mut Ui, doc: &Document, cell: &CellId) {
         ui.horizontal_wrapped(|ui| {
@@ -226,7 +296,7 @@ impl Assistant {
             ui.label("Compare independent opinions, review peer feedback and read the moderator’s conclusion.");
             return;
         };
-        ui.colored_label(ACCENT, &self.name);
+        ui.colored_label(crate::theme::color(ui, ACCENT), &self.name);
         ui.horizontal_wrapped(|ui| {
             for mode in Mode::ALL {
                 if ui
@@ -263,30 +333,60 @@ impl Assistant {
             format!("Include cell summary · {}", cell.0),
         )
         .on_hover_text("Cell name, units, counts, bounds and verification status only");
+        if self.mode == Mode::Discuss {
+            if self.include {
+                ui.small("Geometry check on · Reviewers receive recomputed dimensions and local counts after round one.");
+            } else {
+                ui.small("Include the cell summary to enable independent geometry checks.");
+            }
+        }
         let alias = (self.mode == Mode::Single).then_some(self.alias.as_str());
         let plan = match config.plan(self.mode, self.prompt.trim(), alias) {
             Ok(p) => p,
             Err(e) => {
-                ui.colored_label(Color32::LIGHT_RED, e);
+                ui.colored_label(crate::theme::color(ui, Color32::LIGHT_RED), e);
                 return;
             }
         };
         let total = if plan.moderator.is_some() {
-            plan.members.len() * config.rounds() + 1
+            plan.members.len()
+                * (if self.include {
+                    config.rounds().max(2)
+                } else {
+                    config.rounds()
+                })
+                + 1
         } else {
             1
         };
-        ui.colored_label(MUTED, format!("{}  ·  requests {total}", plan.reason));
+        ui.colored_label(
+            crate::theme::color(ui, MUTED),
+            format!("{}  ·  requests {total}", plan.reason),
+        );
         for m in &plan.members {
             ui.label(RichText::new(format!("{}  ·  {}", m.id, m.model)).strong());
-            ui.add(egui::Label::new(RichText::new(&m.endpoint).color(MUTED).small()).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&m.endpoint)
+                        .color(crate::theme::color(ui, MUTED))
+                        .small(),
+                )
+                .wrap(),
+            );
         }
         if let Some(m) = plan.moderator {
             ui.label(format!("Moderator  ·  {}", m.id));
-            ui.add(egui::Label::new(RichText::new(&m.endpoint).color(MUTED).small()).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&m.endpoint)
+                        .color(crate::theme::color(ui, MUTED))
+                        .small(),
+                )
+                .wrap(),
+            );
         }
         if plan.remote() {
-            ui.colored_label(Color32::LIGHT_YELLOW,"Remote requests may cost money. In discussion mode, replies are shared with peers.");
+            ui.colored_label(crate::theme::color(ui,Color32::LIGHT_YELLOW),"Remote requests may cost money. In discussion mode, replies are shared with peers.");
             ui.checkbox(&mut self.remote, "Allow remote access for this question");
         } else {
             self.remote = false;
@@ -296,12 +396,16 @@ impl Assistant {
             if ui
                 .add_enabled(
                     ready,
-                    egui::Button::new(RichText::new("Ask").color(ACCENT).strong()),
+                    egui::Button::new(
+                        RichText::new("Ask")
+                            .color(crate::theme::color(ui, ACCENT))
+                            .strong(),
+                    ),
                 )
                 .clicked()
             {
                 let context = if self.include {
-                    match sf_ai::summary(doc, cell) {
+                    match sf_ai::CellContext::new(doc, cell) {
                         Ok(v) => Some(v),
                         Err(e) => {
                             self.result = Some(Err(e));
@@ -322,7 +426,8 @@ impl Assistant {
                 let c = config.clone();
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(c.run(mode, &prompt, chosen.as_deref(), context, remote));
+                    let _ =
+                        tx.send(c.run_with_cell(mode, &prompt, chosen.as_deref(), context, remote));
                     ctx.request_repaint();
                 });
             }

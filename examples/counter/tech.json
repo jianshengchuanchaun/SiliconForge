@@ -1,0 +1,252 @@
+{
+  "schema": "siliconforge.fabric.v1",
+  "dbu_per_micron": 2000,
+  "grid": 4,
+  "site": 240,
+  "height": 1920,
+  "rows": 4,
+  "origin": [
+    2400,
+    5760
+  ],
+  "row_sites": 128,
+  "margins": [
+    3,
+    3
+  ],
+  "clearance_sites": 1,
+  "cap": [
+    "DEMO_CAP_L",
+    "DEMO_CAP_R"
+  ],
+  "boundary": {
+    "master": "DEMO_EDGE",
+    "inset_sites": 2,
+    "corners": [
+      "DEMO_CORNER_L",
+      "DEMO_CORNER_R"
+    ]
+  },
+  "tap": "DEMO_TAP",
+  "fillers": [
+    "DEMO_FILL_8",
+    "DEMO_FILL_4",
+    "DEMO_FILL_2",
+    "DEMO_FILL_1"
+  ],
+  "masters": {
+    "INV_X1": {
+      "width": 960,
+      "pins": {
+        "A": {
+          "pin": [
+            120,
+            640
+          ],
+          "column": 120,
+          "level": 1
+        },
+        "Y": {
+          "pin": [
+            600,
+            1280
+          ],
+          "column": 600,
+          "level": 1
+        }
+      }
+    },
+    "AND2_X1": {
+      "width": 1440,
+      "pins": {
+        "A": {
+          "pin": [
+            120,
+            640
+          ],
+          "column": 120,
+          "level": 1
+        },
+        "B": {
+          "pin": [
+            600,
+            1280
+          ],
+          "column": 600,
+          "level": 1
+        },
+        "Y": {
+          "pin": [
+            1080,
+            960
+          ],
+          "column": 1080,
+          "level": 1
+        }
+      }
+    },
+    "XOR2_X1": {
+      "width": 1440,
+      "pins": {
+        "A": {
+          "pin": [
+            120,
+            640
+          ],
+          "column": 120,
+          "level": 1
+        },
+        "B": {
+          "pin": [
+            600,
+            1280
+          ],
+          "column": 600,
+          "level": 2
+        },
+        "Y": {
+          "pin": [
+            1080,
+            960
+          ],
+          "column": 1080,
+          "level": 1
+        }
+      }
+    },
+    "DFF_X1": {
+      "width": 1680,
+      "pins": {
+        "D": {
+          "pin": [
+            120,
+            640
+          ],
+          "column": 120,
+          "level": 1
+        },
+        "CK": {
+          "pin": [
+            600,
+            1280
+          ],
+          "column": 600,
+          "level": 1
+        },
+        "Q": {
+          "pin": [
+            1080,
+            960
+          ],
+          "column": 1080,
+          "level": 1
+        }
+      }
+    },
+    "DEMO_CAP_L": {
+      "width": 480
+    },
+    "DEMO_CAP_R": {
+      "width": 480
+    },
+    "DEMO_TAP": {
+      "width": 960
+    },
+    "DEMO_EDGE": {
+      "width": 240
+    },
+    "DEMO_CORNER_L": {
+      "width": 480
+    },
+    "DEMO_CORNER_R": {
+      "width": 480
+    },
+    "DEMO_FILL_8": {
+      "width": 1920
+    },
+    "DEMO_FILL_4": {
+      "width": 960
+    },
+    "DEMO_FILL_2": {
+      "width": 480
+    },
+    "DEMO_FILL_1": {
+      "width": 240
+    }
+  },
+  "supply": [
+    "VSS",
+    "VDD"
+  ],
+  "bodies": {
+    "BIAS_A": 240,
+    "BIAS_B": 720
+  },
+  "metals": [
+    [
+      40,
+      0
+    ],
+    [
+      42,
+      0
+    ],
+    [
+      44,
+      0
+    ],
+    [
+      46,
+      0
+    ]
+  ],
+  "vias": [
+    [
+      41,
+      0
+    ],
+    [
+      43,
+      0
+    ],
+    [
+      45,
+      0
+    ]
+  ],
+  "texts": [
+    [
+      44,
+      3
+    ],
+    [
+      46,
+      3
+    ]
+  ],
+  "cuts": [
+    64,
+    64,
+    64
+  ],
+  "wire": [
+    112,
+    104,
+    104
+  ],
+  "landing": 160,
+  "extension": 120,
+  "track": 192,
+  "separation": 200,
+  "ring": 144,
+  "ring_gap": 432,
+  "stripe_offsets": [
+    120,
+    360
+  ],
+  "outline": [
+    70,
+    0
+  ],
+  "library_sha256": "976cec14ea2d9575ac0037fc60d4926d1923da42f71bdbf637551ed678f2330d"
+}

@@ -6,7 +6,7 @@ use sf_gds::{Document, Element};
 use std::collections::BTreeMap;
 
 pub type Layer = (u16, u16);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     pub visible: bool,
     pub color: Color32,
@@ -68,25 +68,25 @@ pub fn xy(p: Point) -> [f64; 2] {
 }
 
 #[derive(Clone, Copy)]
-struct Map {
-    base: [f64; 2],
-    x: [f64; 2],
-    y: [f64; 2],
+pub(crate) struct Map {
+    pub(crate) base: [f64; 2],
+    pub(crate) x: [f64; 2],
+    pub(crate) y: [f64; 2],
 }
-const IDENTITY: Map = Map {
+pub(crate) const IDENTITY: Map = Map {
     base: [0., 0.],
     x: [1., 0.],
     y: [0., 1.],
 };
 impl Map {
-    fn vector(self, [x, y]: [f64; 2]) -> [f64; 2] {
+    pub(crate) fn vector(self, [x, y]: [f64; 2]) -> [f64; 2] {
         [x * self.x[0] + y * self.y[0], x * self.x[1] + y * self.y[1]]
     }
-    fn at(self, p: [f64; 2]) -> [f64; 2] {
+    pub(crate) fn at(self, p: [f64; 2]) -> [f64; 2] {
         let v = self.vector(p);
         [self.base[0] + v[0], self.base[1] + v[1]]
     }
-    fn child(self, tr: Transform, offset: [f64; 2]) -> Self {
+    pub(crate) fn child(self, tr: Transform, offset: [f64; 2]) -> Self {
         let (s, c) = tr.degrees().rem_euclid(360.0).to_radians().sin_cos();
         let k = tr.scale();
         let m = if tr.reflected { -k } else { k };
@@ -129,6 +129,14 @@ impl Scene<'_> {
         self.camera.screen(self.viewport, t.at(xy(p)))
     }
 
+    fn selection_color(&self) -> Color32 {
+        if self.painter.ctx().style().visuals.dark_mode {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(13, 24, 44)
+        }
+    }
+
     fn color(&self, layer: Layer) -> Option<Color32> {
         self.styles
             .get(&layer)
@@ -157,7 +165,7 @@ impl Scene<'_> {
         }
         let selected = self.selected == Some(element);
         let stroke = if selected {
-            Stroke::new(1.8_f32, Color32::WHITE)
+            Stroke::new(1.8_f32, self.selection_color())
         } else {
             Stroke::new(1.0_f32, color)
         };
@@ -212,7 +220,7 @@ impl Scene<'_> {
         }
         self.count += 1;
         let c = if self.selected == Some(element) {
-            Color32::WHITE
+            self.selection_color()
         } else {
             color.gamma_multiply(0.88)
         };
@@ -322,84 +330,94 @@ impl Scene<'_> {
                 }
             }
         }
-        for (i, s) in c.shapes.iter().enumerate() {
+        let elements = (0..c.shapes.len())
+            .map(Element::Rectangle)
+            .chain((0..c.polygons.len()).map(Element::Polygon))
+            .chain((0..c.paths.len()).map(Element::Path))
+            .chain((0..c.texts.len()).map(Element::Text));
+        for e in elements {
             if !self.budget() {
                 return;
             }
-            if let Some(color) = self.color((s.layer, s.datatype)) {
-                let (a, b) = (s.rect.min, s.rect.max);
-                self.ring(
-                    [a, Point { x: b.x, y: a.y }, b, Point { x: a.x, y: b.y }]
-                        .iter()
-                        .map(|p| self.point(t, *p))
-                        .collect(),
-                    owner.unwrap_or(Element::Rectangle(i)),
-                    color,
-                    true,
-                );
-            }
+            self.primitive(c, e, t, owner.unwrap_or(e));
         }
-        for (i, s) in c.polygons.iter().enumerate() {
-            if !self.budget() {
-                return;
-            }
-            if let Some(color) = self.color((s.layer, s.datatype)) {
-                self.ring(
-                    s.vertices.iter().map(|p| self.point(t, *p)).collect(),
-                    owner.unwrap_or(Element::Polygon(i)),
-                    color,
-                    false,
-                );
-            }
-        }
-        for (i, s) in c.paths.iter().enumerate() {
-            if !self.budget() {
-                return;
-            }
-            if let Some(color) = self.color((s.layer, s.datatype)) {
-                self.path(s, t, owner.unwrap_or(Element::Path(i)), color);
-            }
-        }
-        for (i, s) in c.texts.iter().enumerate() {
-            if !self.budget() {
-                return;
-            }
-            if let Some(color) = self.color((s.layer, s.text_type)) {
-                let pos = self.point(t, s.origin);
-                if !self.viewport.expand(60.).contains(pos) {
-                    continue;
+    }
+    pub(crate) fn primitive(&mut self, c: &sf_core::Cell, element: Element, t: Map, key: Element) {
+        match element {
+            Element::Rectangle(i) => {
+                let s = &c.shapes[i];
+                if let Some(color) = self.color((s.layer, s.datatype)) {
+                    let (a, b) = (s.rect.min, s.rect.max);
+                    self.ring(
+                        [a, Point { x: b.x, y: a.y }, b, Point { x: a.x, y: b.y }]
+                            .iter()
+                            .map(|p| self.point(t, *p))
+                            .collect(),
+                        key,
+                        color,
+                        true,
+                    );
                 }
-                let key = owner.unwrap_or(Element::Text(i));
-                let m = t.child(s.transform.unwrap_or_default(), xy(s.origin));
-                let size = (self.camera.zoom * 1e-6 / doc.dbu_m() * m.x[0].hypot(m.x[1])) as f32;
-                let size = size.clamp(10., 24.);
-                let color = if self.selected == Some(key) {
-                    Color32::WHITE
-                } else {
-                    color
-                };
-                let galley = self.painter.layout_no_wrap(
-                    s.string.clone(),
-                    egui::FontId::monospace(size),
-                    color,
-                );
-                let bits = s.presentation.unwrap_or(5);
-                let shift = vec2(
-                    f32::from(bits & 3) * 0.5 * galley.size().x,
-                    f32::from((bits >> 2) & 3) * 0.5 * galley.size().y,
-                );
-                let angle = (-m.x[1].atan2(m.x[0])) as f32;
-                let at = pos - egui::emath::Rot2::from_angle(angle) * shift;
-                if let Some(p) = self.cursor {
-                    let local = egui::emath::Rot2::from_angle(-angle) * (p - at);
-                    if Rect::from_min_size(Pos2::ZERO, galley.size()).contains(local.to_pos2()) {
-                        self.hit = Some(key);
+            }
+            Element::Polygon(i) => {
+                let s = &c.polygons[i];
+                if let Some(color) = self.color((s.layer, s.datatype)) {
+                    self.ring(
+                        s.vertices.iter().map(|p| self.point(t, *p)).collect(),
+                        key,
+                        color,
+                        false,
+                    );
+                }
+            }
+            Element::Path(i) => {
+                let s = &c.paths[i];
+                if let Some(color) = self.color((s.layer, s.datatype)) {
+                    self.path(s, t, key, color);
+                }
+            }
+            Element::Text(i) => {
+                let s = &c.texts[i];
+                if let Some(color) = self.color((s.layer, s.text_type)) {
+                    let pos = self.point(t, s.origin);
+                    if !self.viewport.expand(60.).contains(pos) {
+                        return;
                     }
+
+                    let m = t.child(s.transform.unwrap_or_default(), xy(s.origin));
+                    let size =
+                        (self.camera.zoom * 1e-6 / self.doc.dbu_m() * m.x[0].hypot(m.x[1])) as f32;
+                    let size = size.clamp(10., 24.);
+                    let color = if self.selected == Some(key) {
+                        self.selection_color()
+                    } else {
+                        color
+                    };
+                    let galley = self.painter.layout_no_wrap(
+                        s.string.clone(),
+                        egui::FontId::monospace(size),
+                        color,
+                    );
+                    let bits = s.presentation.unwrap_or(5);
+                    let shift = vec2(
+                        f32::from(bits & 3) * 0.5 * galley.size().x,
+                        f32::from((bits >> 2) & 3) * 0.5 * galley.size().y,
+                    );
+                    let angle = (-m.x[1].atan2(m.x[0])) as f32;
+                    let at = pos - egui::emath::Rot2::from_angle(angle) * shift;
+                    if let Some(p) = self.cursor {
+                        let local = egui::emath::Rot2::from_angle(-angle) * (p - at);
+                        if Rect::from_min_size(Pos2::ZERO, galley.size()).contains(local.to_pos2())
+                        {
+                            self.hit = Some(key);
+                        }
+                    }
+                    self.painter
+                        .add(egui::epaint::TextShape::new(at, galley, color).with_angle(angle));
+                    self.count += 1;
                 }
-                self.painter
-                    .add(egui::epaint::TextShape::new(at, galley, color).with_angle(angle));
-                self.count += 1;
             }
+            Element::Instance(_) => unreachable!("only leaves may be painted directly"),
         }
     }
 }

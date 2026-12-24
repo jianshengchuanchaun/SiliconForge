@@ -71,7 +71,7 @@ impl Document {
     /// Cell order and the first vertex of a rectangle are canonicalized.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer(Vec::new());
-        w.record(HEADER, &600u16.to_be_bytes());
+        w.record(HEADER, &self.version.to_be_bytes());
         w.record(BGNLIB, &self.dates);
         w.record(LIBNAME, self.name.as_bytes());
         w.record(UNITS, &self.units);
@@ -136,6 +136,10 @@ impl Document {
             w.record(ENDSTR, &[]);
         }
         w.record(ENDLIB, &[]);
+        if self.padded {
+            // An edit can change the amount of zero fill needed.
+            w.0.resize(w.0.len().next_multiple_of(LEGACY_BLOCK_BYTES), 0);
+        }
         w.0
     }
 }

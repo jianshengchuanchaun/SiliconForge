@@ -7,6 +7,7 @@ use std::{
     fs::File,
     io::Write,
     path::Path,
+    sync::Arc,
 };
 
 const HISTORY_BYTES: usize = 64 * 1024 * 1024;
@@ -27,7 +28,7 @@ pub enum Edit {
 }
 
 pub struct Editor {
-    doc: Document,
+    doc: Arc<Document>,
     undo: VecDeque<Vec<u8>>,
     redo: Vec<Vec<u8>>,
 }
@@ -35,7 +36,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(doc: Document) -> Self {
         Self {
-            doc,
+            doc: Arc::new(doc),
             undo: VecDeque::new(),
             redo: Vec::new(),
         }
@@ -48,6 +49,8 @@ impl Editor {
             cells: BTreeMap::from([(top.clone(), Cell::default())]),
         };
         Self::new(Document {
+            version: 600,
+            padded: false,
             name: "UNTITLED".into(),
             dates: [0; 24],
             units: [
@@ -62,7 +65,13 @@ impl Editor {
     }
 
     pub fn into_document(self) -> Document {
-        self.doc
+        Arc::try_unwrap(self.doc).unwrap_or_else(|shared| {
+            decode(&shared.encode()).expect("previously validated revision")
+        })
+    }
+    /// Share the immutable revision with background readers without cloning the layout.
+    pub fn snapshot(&self) -> Arc<Document> {
+        Arc::clone(&self.doc)
     }
     pub fn document(&self) -> &Document {
         &self.doc
@@ -122,7 +131,7 @@ impl Editor {
         {
             self.undo.pop_front();
         }
-        self.doc = verified;
+        self.doc = Arc::new(verified);
         Ok(())
     }
 
@@ -131,7 +140,7 @@ impl Editor {
             return false;
         };
         self.redo.push(self.doc.encode());
-        self.doc = decode(&bytes).expect("previously validated revision");
+        self.doc = Arc::new(decode(&bytes).expect("previously validated revision"));
         true
     }
 
@@ -140,7 +149,7 @@ impl Editor {
             return false;
         };
         self.undo.push_back(self.doc.encode());
-        self.doc = decode(&bytes).expect("previously validated revision");
+        self.doc = Arc::new(decode(&bytes).expect("previously validated revision"));
         true
     }
 }

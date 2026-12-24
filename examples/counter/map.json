@@ -1,0 +1,9 @@
+{
+  "schema": "siliconforge.synthesis-map.v1",
+  "cells": {
+    "INV":  {"master": "INV_X1",  "pins": {"A": "A", "Y": "Y"}},
+    "AND2": {"master": "AND2_X1", "pins": {"A": "A", "B": "B", "Y": "Y"}},
+    "XOR2": {"master": "XOR2_X1", "pins": {"A": "A", "B": "B", "Y": "Y"}},
+    "DFF":  {"master": "DFF_X1",  "pins": {"D": "D", "CLK": "CK", "Q": "Q"}}
+  }
+}

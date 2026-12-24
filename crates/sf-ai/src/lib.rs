@@ -1,5 +1,9 @@
 //! Bounded, advisory model sessions. The model never receives an editor or a file path.
 mod config;
+mod geometry;
+mod review;
+pub use geometry::verify_cell;
+pub use review::CellContext;
 mod route;
 mod transport;
 
@@ -31,6 +35,35 @@ impl Config {
         context: Option<Value>,
         allow_remote: bool,
     ) -> Result<Value, String> {
+        self.execute(mode, prompt, selected, context.as_ref(), None, allow_remote)
+    }
+    /// Attach a frozen cell. A plain JSON summary is never accepted as engine evidence.
+    pub fn run_with_cell(
+        &self,
+        mode: Mode,
+        prompt: &str,
+        selected: Option<&str>,
+        context: Option<CellContext>,
+        allow_remote: bool,
+    ) -> Result<Value, String> {
+        self.execute(
+            mode,
+            prompt,
+            selected,
+            context.as_ref().map(|c| &c.summary),
+            context.as_ref(),
+            allow_remote,
+        )
+    }
+    fn execute(
+        &self,
+        mode: Mode,
+        prompt: &str,
+        selected: Option<&str>,
+        context: Option<&Value>,
+        snapshot: Option<&CellContext>,
+        allow_remote: bool,
+    ) -> Result<Value, String> {
         let prompt = prompt.trim();
         if prompt.is_empty() || prompt.chars().count() > 8192 {
             return Err("Enter 1–8192 characters".into());
@@ -49,22 +82,27 @@ impl Config {
         let local = transport::client(self, false);
         let remote = transport::client(self, true);
         let mut transcript = Vec::new();
+        let checked = mode == Mode::Discuss && snapshot.is_some();
+        let mut review = review::Review::default();
         let mut call = |m: &Model,
                         round: usize,
                         phase: &str,
                         task: &str,
-                        opinions: &[Value]|
-         -> Result<String, String> {
+                        opinions: &[Value],
+                        feedback: Option<&str>|
+         -> Result<(String, Value), String> {
             let start = Instant::now();
             let role = if phase == "synthesis" { "" } else { &m.role };
             let mut user = prompt.to_owned();
-            if let Some(c) = &context {
+            if let Some(c) = context {
                 user.push_str(&format!("\nCell summary (JSON): {c}"));
             }
             if !opinions.is_empty() {
                 user.push_str(&format!("\nPrior round (JSON): {}", json!(opinions)));
             }
-            let messages = json!([{"role":"system","content":format!("{SYSTEM} {role} {task}")},
+            let instructions = if checked { review::FORMAT } else { "" };
+            let engine = feedback.unwrap_or_default();
+            let messages = json!([{"role":"system","content":format!("{SYSTEM} {role} {task} {engine} {instructions}")},
                               {"role":"user","content":user}]);
             let (answer, tokens) = transport::complete(
                 if m.local() { &local } else { &remote },
@@ -73,15 +111,28 @@ impl Config {
                 self.0.max_tokens.unwrap_or(512),
             )
             .map_err(|e| format!("{} ({phase}, round {round}): {e}", m.id))?;
+            let (body, metrics) = if checked {
+                review::extract(&answer)
+            } else {
+                (answer.as_str(), Value::Null)
+            };
             transcript.push(
-                json!({"id":m.id,"model":m.model,"phase":phase,"round":round,"text":answer,
+                json!({"metrics":metrics,"received_evidence":feedback.is_some(),"id":m.id,"model":m.model,"phase":phase,"round":round,"text":answer,
                 "elapsed_ms":start.elapsed().as_millis(),"tokens":tokens}),
             );
-            Ok(answer)
+            Ok((body.to_owned(), metrics))
         };
+        let mut geometry_review = Value::Null;
         let answer = if let Some(chair) = plan.moderator {
             let mut previous = vec![];
-            for round in 1..=self.rounds() {
+            let rounds = if checked {
+                self.rounds().max(2)
+            } else {
+                self.rounds()
+            };
+            for round in 1..=rounds {
+                let feedback = review.feedback();
+                let mut claims = std::collections::BTreeMap::new();
                 let (phase, task) = if round == 1 {
                     ("opinion", "Give your independent assessment.")
                 } else {
@@ -92,26 +143,42 @@ impl Config {
                 };
                 let mut next = vec![];
                 for m in &plan.members {
-                    let message = call(m, round, phase, task, &previous)?;
+                    let (message, metrics) =
+                        call(m, round, phase, task, &previous, feedback.as_deref())?;
+                    claims.insert(m.id.clone(), metrics.clone());
                     next.push(
-                        json!({"id":m.id,"opinion":message.chars().take(2000).collect::<String>()}),
+                        json!({"id":m.id,"metrics":metrics,"opinion":message.chars().take(2000).collect::<String>()}),
                     );
+                }
+                if let Some(c) = snapshot {
+                    review.check(c, claims)?;
                 }
                 previous = next;
             }
-            call(
+            let (text, metrics) = call(
                 chair,
-                self.rounds() + 1,
+                rounds + 1,
                 "synthesis",
                 "Synthesize the last round. Explain consensus, unresolved disagreements and next checks.",
                 &previous,
-            )?
+                review.feedback().as_deref(),
+            )?;
+            geometry_review = review.finish(&chair.id, metrics);
+            text
         } else {
-            call(plan.members[0], 1, "answer", "Answer the question.", &[])?
+            call(
+                plan.members[0],
+                1,
+                "answer",
+                "Answer the question.",
+                &[],
+                None,
+            )?
+            .0
         };
         Ok(
             json!({"schema":"siliconforge.ai.v1","mode":mode,"reason":plan.reason,"remote":plan.remote(),
-                   "calls":transcript,"answer":answer,"cell_summary":context,
+                   "geometry_review":geometry_review,"calls":transcript,"answer":answer,"cell_summary":context,
                    "advisory_only":true,"verification":{"drc":"NOT_RUN","lvs":"NOT_RUN"}}),
         )
     }

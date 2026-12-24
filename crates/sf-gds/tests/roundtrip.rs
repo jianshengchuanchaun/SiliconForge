@@ -47,6 +47,96 @@ fn rejects_every_truncated_prefix_and_trailing_bytes() {
     assert!(decode(&[GDS, &[0, 0]].concat()).is_err());
 }
 
+fn legacy_pair() -> Vec<u8> {
+    let mut data = GDS.to_vec();
+    data[4..6].copy_from_slice(&5_u16.to_be_bytes());
+    data
+}
+
+#[test]
+fn preserves_legacy_header_and_optional_final_block_fill() {
+    let mut data = legacy_pair();
+    let plain = decode(&data).unwrap();
+    assert_eq!(plain.stream_version(), 5);
+    assert!(!plain.block_padded());
+    assert_eq!(plain.encode().len(), GDS.len());
+    assert_eq!(decode(&plain.encode()).unwrap(), plain);
+
+    data.resize(data.len().next_multiple_of(2048), 0);
+    let padded = decode(&data).unwrap();
+    assert!(padded.block_padded());
+    assert_eq!(padded.layout(), plain.layout());
+    let bytes = padded.encode();
+    assert_eq!(&bytes[4..6], &5_u16.to_be_bytes());
+    assert_eq!(&bytes[GDS.len()..], &data[GDS.len()..]);
+    assert_eq!(decode(&bytes).unwrap(), padded);
+}
+
+#[test]
+fn legacy_alignment_tracks_edits_and_undo() {
+    let mut data = legacy_pair();
+    data.resize(data.len().next_multiple_of(2048), 0);
+    let mut editor = sf_gds::Editor::new(decode(&data).unwrap());
+    let before = editor.document().encode();
+    editor
+        .apply(
+            &CellId("TOP".into()),
+            sf_gds::Edit::Box {
+                layer: 1,
+                datatype: 0,
+                rect: Rect {
+                    min: Point { x: -5, y: 0 },
+                    max: Point { x: 8, y: 2 },
+                },
+            },
+        )
+        .unwrap();
+    let after = editor.document().encode();
+    assert_ne!(before, after);
+    assert!(after.len().is_multiple_of(2048));
+    let edited = decode(&after).unwrap();
+    assert_eq!(edited.stream_version(), 5);
+    assert!(edited.block_padded());
+    assert!(editor.undo());
+    assert_eq!(editor.document().encode(), before);
+}
+
+#[test]
+fn rejects_unknown_versions_and_nonconforming_padding() {
+    let mut invalid = legacy_pair();
+    invalid[4..6].copy_from_slice(&7_u16.to_be_bytes());
+    assert!(matches!(decode(&invalid), Err(Error::Unsupported(0, _))));
+
+    for mut data in [legacy_pair(), GDS.to_vec()] {
+        data.resize(data.len().next_multiple_of(2048), 0);
+        assert!(decode(&data[..data.len() - 2]).is_err());
+        let mut extra_block = data.clone();
+        extra_block.resize(data.len() + 2048, 0);
+        assert!(decode(&extra_block).is_err());
+        for pos in [GDS.len(), data.len() - 1] {
+            data[pos] = 1;
+            assert!(decode(&data).is_err());
+            data[pos] = 0;
+        }
+        data[GDS.len()..GDS.len() + 4].copy_from_slice(&[0, 4, 4, 0]); // second ENDLIB
+        assert!(decode(&data).is_err());
+    }
+}
+
+#[test]
+fn v600_round_trip_preserves_only_final_block_zero_fill() {
+    let mut data = GDS.to_vec();
+    data.resize(data.len().next_multiple_of(2048), 0);
+    let doc = decode(&data).unwrap();
+    assert_eq!(doc.stream_version(), 600);
+    assert!(doc.block_padded());
+    assert_eq!(doc.layout(), decode(GDS).unwrap().layout());
+    let encoded = doc.encode();
+    assert_eq!(encoded.len(), data.len());
+    assert!(encoded[GDS.len()..].iter().all(|b| *b == 0));
+    assert_eq!(decode(&encoded).unwrap(), doc);
+}
+
 fn offset(data: &[u8], marker: &[u8]) -> usize {
     data.windows(marker.len())
         .position(|raw| raw == marker)

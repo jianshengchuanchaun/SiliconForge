@@ -2470,6 +2470,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtl2gds"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "rtl2gds-backend"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2633,8 +2648,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sf-agent"
+version = "0.21.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sf-core",
+ "sf-db",
+ "sf-physical",
+ "sf-sta",
+]
+
+[[package]]
 name = "sf-ai"
-version = "0.4.0"
+version = "0.21.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2646,37 +2673,82 @@ dependencies = [
 
 [[package]]
 name = "sf-cli"
-version = "0.4.0"
+version = "0.21.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sf-agent",
  "sf-ai",
+ "sf-core",
+ "sf-db",
+ "sf-gds",
+ "sf-physical",
+ "sf-power",
+]
+
+[[package]]
+name = "sf-core"
+version = "0.21.0"
+
+[[package]]
+name = "sf-db"
+version = "0.21.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sf-core",
+]
+
+[[package]]
+name = "sf-gds"
+version = "0.21.0"
+dependencies = [
+ "sf-core",
+]
+
+[[package]]
+name = "sf-physical"
+version = "0.21.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "sf-core",
  "sf-gds",
 ]
 
 [[package]]
-name = "sf-core"
-version = "0.4.0"
+name = "sf-power"
+version = "0.21.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sf-core",
+ "sf-db",
+ "sf-gds",
+]
 
 [[package]]
-name = "sf-gds"
-version = "0.4.0"
+name = "sf-sta"
+version = "0.21.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "sf-core",
 ]
 
 [[package]]
 name = "sf-viewer"
-version = "0.4.0"
+version = "0.21.0"
 dependencies = [
  "earcutr",
  "eframe",
  "rfd",
+ "serde",
  "serde_json",
  "sf-ai",
  "sf-core",
  "sf-gds",
+ "sf-physical",
 ]
 
 [[package]]

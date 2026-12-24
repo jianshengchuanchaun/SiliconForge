@@ -1,0 +1,13 @@
+{
+  "schema": "siliconforge.counter-project.v1",
+  "rtl": "counter.v",
+  "map": "map.json",
+  "library": "cells.gds",
+  "tech": "tech.json",
+  "sha256": {
+    "counter.v": "8a28a3ccfa1a458c775d6485ace6b2876a98e53f4300ed8894ebe5bfef1a96b6",
+    "map.json": "9991c992edd7d080ec42a417ff49688599ed746a131a2515aae9d8bdb75ea957",
+    "cells.gds": "976cec14ea2d9575ac0037fc60d4926d1923da42f71bdbf637551ed678f2330d",
+    "tech.json": "204a761df5e39d61adca10621bbede0dcd31714a6e4e5edf05dc371e7a07e781"
+  }
+}

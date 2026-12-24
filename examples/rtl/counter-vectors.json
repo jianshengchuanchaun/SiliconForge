@@ -1,0 +1,10 @@
+{
+  "vectors": [
+    {"inputs":{"rst":1}, "expect":{"q":0}},
+    {"inputs":{"rst":0}, "expect":{"q":"0x1"}},
+    {"inputs":{"rst":0}, "expect":{"q":2}},
+    {"inputs":{"rst":0}, "expect":{"q":3}},
+    {"inputs":{"rst":1}, "expect":{"q":0}},
+    {"inputs":{"rst":0}, "expect":{"q":1}}
+  ]
+}

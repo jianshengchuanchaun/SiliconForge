@@ -55,7 +55,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
         folder = Path(tmp) / title
         folder.mkdir()
-        for binary in ("siliconforge", "siliconforge-viewer"):
+        for binary in ("siliconforge", "siliconforge-viewer", "rtl2gds-backend", "rtl2gds"):
             shutil.copy2(ROOT / "target" / "release" / (binary + exe), folder)
         for f in ["README.md", "README.zh-CN.md", "LICENSE", "Cargo.lock", "commands.json", "VALIDATION.md", "ARCHITECTURE.md", "ROADMAP.md"]:
             shutil.copy2(ROOT / f, folder)
@@ -67,11 +67,69 @@ def main():
         for name in ("klayout-report.json", "ai.single.json", "ai.example.json", "ai.openai.json", "ai.cloud.json"):
             shutil.copy2(ROOT / "examples" / name, folder / "examples")
         (folder / "docs").mkdir()
-        for name in ("viewer.png", "assistant.png"):
+        for name in ("viewer.png", "assistant.png", "studio.md", "logic.md", "closure.md", "backannotation.md", "extractor.md", "power.md", "analyses.md", "signoff.md", "implementation.md", "rows.md", "counter.md", "database.md", "rtl.md"):
             shutil.copy2(ROOT / "docs" / name, folder / "docs")
         (folder / "scripts").mkdir()
+        shutil.copy2(ROOT / "docs" / "digital.md", folder / "docs")
+        (folder / "crates/sf-physical").mkdir(parents=True)
+        shutil.copy2(ROOT / "crates/sf-physical/PANELS.md", folder / "crates/sf-physical")
         shutil.copy2(ROOT / "scripts" / "verify_klayout.py", folder / "scripts")
         shutil.copy2(ROOT / "scripts" / "verify_ai.py", folder / "scripts")
+        (folder / "scripts/sf_signoff").mkdir()
+        # Do not recurse into an author's working copy or follow linked inputs.
+        for group, entries in {
+            "examples/rv32i": ("README.md", "rv32i.v", "rvmini-state-map.json", "state-map.json"),
+            "scripts/rv32i": ("decode.py", "reference.py", "test_rv32i.py", "verify.py"),
+            "examples/minisoc": ("README.md", "minisoc.v"),
+            "scripts/minisoc": ("verify.py","test_minisoc.py"),
+            "examples/rv32pipe": ("README.md", "rv32pipe.v", "state-map.json"),
+            "scripts/rv32pipe": ("pipe_model.py", "test_rv32pipe.py", "verify.py"),
+        }.items():
+            (folder/group).mkdir()
+            for name in entries:
+                source = ROOT/group/name
+                if source.resolve(strict=True) != source or not source.is_file():
+                    raise ValueError("Expected a regular public sample")
+                shutil.copy2(source, folder/group/name)
+        for name in ("__init__", "memory", "bridge", "bind", "chip", "closure", "feedback", "formal", "stage_netlist", "stage_route", "stage_formal", "sim_logic", "simulate", "hold_eco", "power_eco", "access_eco", "pex", "parasitics", "xact", "quality", "monitor", "row_flow", "counter", "handoff", "gf_block", "sample", "compare", "executor", "flow", "profile", "reports", "transport"):
+            shutil.copy2(ROOT / "scripts/sf_signoff" / (name + ".py"), folder / "scripts/sf_signoff")
+        for name in ("test_sf_stage_formal.py", "verify_logic.py", "test_sf_simulate.py", "test_sf_memory.py", "test_sf_analysis.py", "test_sf_access_eco.py", "test_sf_power_eco.py", "test_sf_hold_eco.py", "test_sf_parasitics.py", "test_sf_monitor.py", "test_sf_feedback.py", "test_sf_counter.py", "test_sf_gf_block.py", "verify_counter.py", "verify_db.py", "verify_rtl.py", "test_sf_reports.py", "test_sf_flow.py", "test_sf_chip.py", "test_sf_block.py", "test_sf_compare.py", "test_sf_bind.py", "test_sf_closure.py", "test_sf_row.py", "test_sf_erc.py", "verify_row.py", "test_sf_sample.py", "verify_signoff.py", "verify_backend.py", "verify_physical.py"):
+            shutil.copy2(ROOT / "scripts" / name, folder / "scripts")
+        (folder/"examples"/"physical").mkdir()
+        for filename in ("tiny.lef", "tiny.v", "tiny-cells.gds", "row.json", "row-cells.gds", "route.json", "stream.json", "project.json"):
+            shutil.copy2(ROOT/"examples"/"physical"/filename, folder/"examples"/"physical")
+        (folder/"examples"/"backend").mkdir()
+        for filename in ("tiny.lef", "tiny.v", "route.json"):
+            shutil.copy2(ROOT/"rtl2gds"/"backend"/"examples"/filename, folder/"examples"/"backend")
+        subprocess.run([os.sys.executable, "-B", folder/"scripts"/"verify_backend.py"],check=True)
+        subprocess.run([os.sys.executable, "-B", folder/"scripts"/"verify_row.py"],check=True)
+        (folder/"examples"/"counter").mkdir()
+        for filename in ("counter.v", "project.json", "cells.gds", "map.json", "tech.json"):
+            shutil.copy2(ROOT/"examples"/"counter"/filename, folder/"examples"/"counter")
+        subprocess.run([os.sys.executable, "-B", folder/"scripts"/"verify_counter.py"],check=True)
+        subprocess.run([os.sys.executable, "-B", folder/"scripts"/"verify_db.py"],check=True)
+        for group, files in (("rtl", ("README.md", "counter-vectors.json", "counter32.v", "alu8.v", "select4.v", "rf32.v", "fifo16.v", "rvmini.v")),
+                             ("sta", ("demo.json", "counter8.sdc", "counter32.sdc", "alu8.sdc", "select4.sdc"))):
+            dest = folder / "examples" / group
+            dest.mkdir()
+            for filename in files:
+                shutil.copy2(ROOT / "examples" / group / filename, dest)
+        (folder / "crates/sf-sta/tools").mkdir(parents=True)
+        for name in ("README.md", "tools/import_nldm.py"):
+            shutil.copy2(ROOT / "crates/sf-sta" / name, folder / "crates/sf-sta" / name)
+        subprocess.run([os.sys.executable, "-B", folder/"scripts"/"verify_rtl.py"],check=True)
+        # Only the synthetic, pinned examples are built into the desktop menu.
+        from verify_rtl import TOPS, prepare
+        for top in TOPS:
+            prepare(folder / "examples/rtl" / top, top)
+        from verify_digital import TOPS as new_tops, prepare as prepare_digital
+        for top in new_tops:
+            for group, suffix in (("rtl",".v"), ("sta",".sdc")):
+                shutil.copy2(ROOT/"examples"/group/(top+suffix), folder/"examples"/group)
+            prepare_digital(folder / "examples/rtl" / top, top)
+        shutil.copy2(ROOT/"scripts/verify_digital.py", folder/"scripts")
+        shutil.copy2(ROOT/"crates/sf-sta/tools/demo_corners.py", folder/"crates/sf-sta/tools")
+        subprocess.run([os.sys.executable, "-B", folder/"scripts"/"verify_digital.py"],check=True)
         notices(folder)
         check = subprocess.check_output([folder/("siliconforge"+exe), "inspect", folder/"examples"/"array-core.gds"])
         if json.loads(check)["tool_version"] != version:
@@ -83,7 +141,11 @@ def main():
                         archive.write(source, source.relative_to(tmp))
         else:
             with tarfile.open(dist/(title+".tar.gz"), "w:gz") as archive:
-                archive.add(folder, arcname=title)
+                def anonymous(member):
+                    member.uid = member.gid = 0
+                    member.uname = member.gname = ""
+                    return member
+                archive.add(folder, arcname=title, filter=anonymous)
     print("Packaged", title)
 
 

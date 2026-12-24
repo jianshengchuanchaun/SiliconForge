@@ -68,7 +68,9 @@ impl App {
         }
     }
 
-    fn grid_and_scale(&self, painter: &egui::Painter, r: Rect) {
+    fn grid_and_scale(&self, ui: &egui::Ui, painter: &egui::Painter, r: Rect) {
+        let muted = crate::theme::color(ui, MUTED);
+        let dot = crate::theme::color(ui, Color32::from_rgb(51, 66, 86));
         let step = 10_f64.powf((80. / self.camera.zoom).log10().floor());
         let units = if step * self.camera.zoom < 16. {
             step * 5.
@@ -82,12 +84,15 @@ impl App {
             while x < r.right() {
                 let mut y = r.top() + (origin.y - r.top()).rem_euclid(spacing);
                 while y < r.bottom() {
-                    painter.circle_filled(pos2(x, y), 0.85, Color32::from_rgb(51, 66, 86));
+                    painter.circle_filled(pos2(x, y), 0.85, dot);
                     y += spacing;
                 }
                 x += spacing;
             }
-            let line = Stroke::new(1.0_f32, Color32::from_rgb(50, 79, 93));
+            let line = Stroke::new(
+                1.0_f32,
+                crate::theme::color(ui, Color32::from_rgb(50, 79, 93)),
+            );
             if r.x_range().contains(origin.x) {
                 painter.vline(origin.x, r.y_range(), line);
             }
@@ -97,7 +102,7 @@ impl App {
         }
         let n = (100. / spacing).floor().max(1.);
         let pos = r.right_bottom() - vec2(22. + n * spacing, 22.);
-        let line = Stroke::new(1.5_f32, MUTED);
+        let line = Stroke::new(1.5_f32, muted);
         painter.hline(pos.x..=pos.x + n * spacing, pos.y, line);
         for x in [pos.x, pos.x + n * spacing] {
             painter.vline(x, (pos.y - 4.)..=pos.y + 4., line);
@@ -113,13 +118,17 @@ impl App {
             Align2::LEFT_BOTTOM,
             label,
             FontId::monospace(12.),
-            MUTED,
+            muted,
         );
     }
 
     pub fn canvas(&mut self, ctx: &Context) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(CANVAS))
+            .frame(egui::Frame::NONE.fill(if ctx.style().visuals.dark_mode {
+                CANVAS
+            } else {
+                Color32::from_rgb(249, 251, 253)
+            }))
             .show(ctx, |ui| {
                 let (r, response) =
                     ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -127,17 +136,30 @@ impl App {
                     return;
                 }
                 let painter = ui.painter_at(r);
+                if let Some(camera) = self.review.locator.focus(r, self.um()) {
+                    self.camera = camera;
+                    self.fit = false;
+                    self.set_tool(Tool::Select);
+                    self.selected = None;
+                    self.ruler = None;
+                }
                 if self.fit {
+                    self.probe = None;
+                    // Initial window DPI and side panels can settle over several
+                    // frames. Follow the available rectangle until the user moves.
                     self.camera.fit(
                         self.editor.document().summaries()[&self.cell].bbox,
                         r.size(),
                     );
-                    self.fit = false;
+                }
+                if let Some(probe) = &mut self.probe {
+                    probe.focus(r, &mut self.camera);
                 }
                 let cursor = response.hover_pos();
                 if let Some(pt) = cursor {
                     let delta = ctx.input(|i| i.smooth_scroll_delta.y);
                     if delta != 0. {
+                        self.fit = false;
                         self.camera.zoom_at(r, pt, (delta as f64 * 0.004).exp());
                     }
                     self.position = snap(self.camera.world(r, pt), self.snap);
@@ -151,13 +173,31 @@ impl App {
                     || response.dragged_by(PointerButton::Secondary)
                     || (self.tool == Tool::Pan && response.dragged_by(PointerButton::Primary))
                 {
+                    self.fit = false;
                     self.camera.pan(response.drag_delta());
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
-                self.grid_and_scale(&painter, r);
+                self.grid_and_scale(ui, &painter, r);
+                let muted = crate::theme::color(ui, MUTED);
+                let accent = crate::theme::color(ui, ACCENT);
+                let light_layers;
+                let styles = if ui.visuals().dark_mode {
+                    &self.layers
+                } else {
+                    light_layers = self
+                        .layers
+                        .iter()
+                        .map(|(k, style)| {
+                            let mut copy = *style;
+                            copy.color = crate::theme::layer(copy.color, false);
+                            (*k, copy)
+                        })
+                        .collect();
+                    &light_layers
+                };
                 let mut scene = Scene {
                     doc: self.editor.document(),
-                    styles: &self.layers,
+                    styles,
                     camera: self.camera,
                     painter: painter.clone(),
                     viewport: r,
@@ -168,14 +208,17 @@ impl App {
                     remaining: 120_000,
                     limited: false,
                 };
-                scene.draw(&self.cell);
+                if !self.large.draw(&mut scene, &self.cell, response.clicked()) {
+                    scene.draw(&self.cell);
+                }
                 self.count = scene.count;
                 self.limited = scene.limited;
                 let hit = scene.hit;
                 if response.clicked() && cursor.is_some() {
+                    self.probe = None;
                     self.click(hit, self.position, response.double_clicked());
                 }
-                let stroke = Stroke::new(1.6_f32, ACCENT);
+                let stroke = Stroke::new(1.6_f32, accent);
                 if let Some(start) = self.start
                     && cursor.is_some()
                 {
@@ -183,7 +226,7 @@ impl App {
                     let b = self.camera.screen(r, xy(self.position));
                     if self.tool == Tool::Box {
                         let rect = Rect::from_two_pos(a, b);
-                        painter.rect_filled(rect, 0., ACCENT.gamma_multiply(0.22));
+                        painter.rect_filled(rect, 0., accent.gamma_multiply(0.22));
                         painter.rect_stroke(rect, 0., stroke, egui::StrokeKind::Middle);
                     } else {
                         painter.line_segment([a, b], stroke);
@@ -206,26 +249,32 @@ impl App {
                         format!("{:.4} × {:.4} µm", dx.abs(), dy.abs())
                     } else {
                         painter.line_segment([a, b], stroke);
-                        painter.circle_filled(a, 3., ACCENT);
-                        painter.circle_filled(b, 3., ACCENT);
+                        painter.circle_filled(a, 3., accent);
+                        painter.circle_filled(b, 3., accent);
                         format!("{:.4} µm   Δx {dx:.4}   Δy {dy:.4}", dx.hypot(dy))
                     };
                     let pos = a.lerp(b, 0.5) - vec2(0., 17.);
-                    let g = painter.layout_no_wrap(label, FontId::monospace(13.), ACCENT);
+                    let g = painter.layout_no_wrap(label, FontId::monospace(13.), accent);
                     painter.rect_filled(
                         Rect::from_center_size(pos, g.size() + vec2(14., 8.)),
                         4.,
-                        BG,
+                        crate::theme::color(ui, BG),
                     );
-                    painter.galley(pos - g.size() / 2., g, ACCENT);
+                    painter.galley(pos - g.size() / 2., g, accent);
                 }
+                if let Some(probe) = &self.probe {
+                    probe.paint(&painter, r, self.camera);
+                }
+                self.review
+                    .locator
+                    .paint(&painter, r, self.camera, self.um());
                 let title = format!("{}   /   {}", self.editor.document().name(), self.cell.0);
                 painter.text(
                     r.left_top() + vec2(16., 14.),
                     Align2::LEFT_TOP,
                     title,
                     FontId::monospace(12.),
-                    MUTED,
+                    muted,
                 );
             });
     }
@@ -234,6 +283,27 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_tracks_viewport_until_manual_navigation() {
+        let mut app = App::demo();
+        let ctx = Context::default();
+        let draw = |app: &mut App, size| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.canvas(ctx));
+        };
+        draw(&mut app, vec2(1200., 900.));
+        let original = app.camera.zoom;
+        draw(&mut app, vec2(600., 450.));
+        assert!(app.camera.zoom < original);
+        app.fit = false;
+        app.camera.zoom = original * 3.;
+        draw(&mut app, vec2(1100., 700.));
+        assert_eq!(app.camera.zoom, original * 3.);
+    }
+
     #[test]
     fn box_move_delete_and_undo_use_the_active_cell() {
         let mut app = App::from_doc(Editor::blank().into_document(), "test".into());

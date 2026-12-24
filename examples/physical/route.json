@@ -1,0 +1,11 @@
+{
+  "schema": "siliconforge.route.v1",
+  "dbu_per_micron": 1000,
+  "metals": ["M1", "M2", "M3"],
+  "cuts": ["V1", "V2"],
+  "wire_width": 80,
+  "spacing": 80,
+  "cut_size": 40,
+  "enclosure": 20,
+  "grid_step": 80
+}

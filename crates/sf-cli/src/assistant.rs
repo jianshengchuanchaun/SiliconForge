@@ -1,6 +1,6 @@
 use super::{Failure, USAGE, load};
 use serde_json::{Value, json};
-use sf_ai::{Config, Mode, summary};
+use sf_ai::{CellContext, Config, Mode};
 use sf_core::CellId;
 use std::ffi::OsString;
 
@@ -43,10 +43,10 @@ pub fn execute(args: &[OsString]) -> Result<Value, Failure> {
         }
     }
     let context = match (layout, cell) {
-        (Some(p), Some(c)) => Some(summary(&load(p.as_ref())?, &c).map_err(error)?),
+        (Some(p), Some(c)) => Some(CellContext::new(&load(p.as_ref())?, &c).map_err(error)?),
         (None, None) => None,
         _ => return Err(usage()),
     };
-    cfg.run(mode, &prompt.to_string_lossy(), model, context, remote)
+    cfg.run_with_cell(mode, &prompt.to_string_lossy(), model, context, remote)
         .map_err(error)
 }

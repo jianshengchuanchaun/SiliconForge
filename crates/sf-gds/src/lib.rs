@@ -1,5 +1,7 @@
-//! Strict GDSII v600 subset. Private metadata prevents lossy or invalid export.
+//! Strict GDSII subset for HEADER 600 and 5. Private metadata protects round trips.
+mod assembly;
 mod edit;
+pub mod layer_map;
 mod reader;
 mod real;
 mod writer;
@@ -8,6 +10,7 @@ use sf_core::{CellId, Layout, Summary};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub use assembly::{Assembly, Placed, StreamBox, StreamLabel, assemble};
 pub use edit::{Edit, Editor, save_copy};
 pub use reader::decode;
 
@@ -24,8 +27,12 @@ pub enum Element {
 
 type Properties = BTreeMap<Element, Vec<(u16, String)>>;
 
+const LEGACY_BLOCK_BYTES: usize = 2048;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Document {
+    version: u16,
+    padded: bool,
     name: String,
     dates: [u8; 24],
     units: [u8; 16],
@@ -36,6 +43,16 @@ pub struct Document {
 }
 
 impl Document {
+    /// Numeric value of the original GDSII HEADER field.
+    pub fn stream_version(&self) -> u16 {
+        self.version
+    }
+
+    /// Whether the source included zero fill up to the next 2048-byte block.
+    pub fn block_padded(&self) -> bool {
+        self.padded
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }

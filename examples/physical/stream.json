@@ -1,0 +1,33 @@
+{
+  "schema": "siliconforge.stream.v1",
+  "purpose": "demo",
+  "layers": {
+    "M1": [
+      10,
+      0
+    ],
+    "V1": [
+      11,
+      0
+    ],
+    "M2": [
+      12,
+      0
+    ],
+    "V2": [
+      13,
+      0
+    ],
+    "M3": [
+      14,
+      0
+    ]
+  },
+  "pin_text": [
+    10,
+    1
+  ],
+  "die": null,
+  "library_sha256": "a115c63d4ea92df727131ab5fb3a3e56f1711a4ebbfb8be1311c976ee6aa525c",
+  "route_sha256": "fb77fbd0483ff312483cd9e7c0d861c711326e26f46bd30044da5d68cae880a9"
+}

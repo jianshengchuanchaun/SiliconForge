@@ -29,6 +29,14 @@ def server():
             calls.append((payload, self.headers.get("Authorization")))
             code = {"/429": 429, "/redirect": 307}.get(self.path, 200)
             text = f"reply-{len(calls)}-{payload['model']}"
+            if self.path == "/geometry":
+                system = payload["messages"][0]["content"]
+                facts = "ENGINE_EVIDENCE" in system
+                wrong = payload["model"] == "local-small" and not facts
+                values = dict(width_um=14 if wrong else 14.8, height_um=9.6,
+                              bbox_area_um2=134.4 if wrong else 142.08, rectangle_occurrences=807,
+                              local_rectangles=20 if facts else None, coverage_area_um2=None)
+                text += "\nSF_METRICS " + json.dumps(values)
             if self.path == "/echo":
                 text += SECRET
             answer = {"choices": [{"message": {"content": text}}],
@@ -134,7 +142,7 @@ def verify(binary, tmp, url, calls):
     reads = session([], [request("save_box", box), request("ai_consult", {}), request("shell", {}),
                          request("preview_box", dict(box, x2=-5)), request("preview_box", box),
                          request("cell_summary", {"cell": CELL}), request("layout_summary", {})])
-    assert len(reads[0]["result"]["tools"]) == 3
+    assert len(reads[0]["result"]["tools"]) == 5
     assert all("error" in r for r in reads[1:4]) and reads[4]["result"]["isError"]
 
     def content(reply):
@@ -146,11 +154,53 @@ def verify(binary, tmp, url, calls):
     writes = session(["--output", output, "--config", profile], [
         request("save_box", dict(box, path="untrusted.gds")), request("save_box", box),
         request("save_box", box), request("ai_consult", dict(mode="auto", prompt="review", cell=CELL))])
-    assert len(writes[0]["result"]["tools"]) == 5
+    assert len(writes[0]["result"]["tools"]) == 7
     assert writes[1]["result"]["isError"] and content(writes[2])["bytes_written"] == output.stat().st_size
     assert writes[3]["result"]["isError"] and content(writes[4])["calls"][0]["id"] == "large"
     assert SAMPLE.read_bytes() == source
     assert next(s for s in cli("inspect", output)["cells"] if s["name"] == CELL)["rectangle_occurrences"] == 808
+    geometry = cli("verify-geometry", SAMPLE, CELL)
+    assert geometry["width_um"] == 14.8 and geometry["bbox_area_um2"] == 142.08
+    assert geometry["local_rectangles"] == 20 and geometry["coverage_area_um2"] is None
+    next_steps = cli("review-status", SAMPLE)
+    assert next_steps["human_approval"] == "PENDING" and not next_steps["release_allowed"]
+    assert next_steps["verification"] == dict(drc="NOT_RUN", lvs="NOT_RUN")
+    synthetic = tmp / "synthetic.layermap"
+    synthetic.write_text("TEST drawing 31 0\nX pin 32 1\nY label 33 2\n", encoding="utf8")
+    layer_check = cli("check-layers", ROOT / "examples/tagged.gds", synthetic)
+    assert layer_check["covered_pairs"] == 3 and layer_check["missing_count"] == 0
+    assert layer_check["process_compatibility"] == "UNKNOWN"
+    cfg = config
+    for m in cfg["models"]:
+        m["endpoint"] = url + "/geometry"
+    cfg["rounds"] = 1
+    write()
+    pos = len(calls)
+    results = session(["--config", profile, "--layermap", synthetic], [
+        request("verify_geometry", {"cell": CELL}), request("review_status", {}),
+        request("check_layers", {}), request("review_status", {"human_approval": "APPROVED"}),
+        request("check_layers", {"file": "other.map"}), request("verify_geometry", {"cell": "MISSING"}),
+        request("ai_consult", dict(mode="discuss", prompt="Review dimensions", cell=CELL))])
+    assert content(results[1]) == geometry and content(results[2]) == next_steps
+    assert content(results[3])["missing_count"] > 0
+    assert all(r["result"]["isError"] for r in results[4:7])
+    checked = content(results[7])
+    review = checked["geometry_review"]
+    assert review["trigger"] == "PEER_DISAGREEMENT" and review["status"] == "CORRECTED"
+    assert review["rounds"][0]["conflicts"] == ["width_um", "bbox_area_um2"]
+    assert review["evidence"] == geometry and not review["release_allowed"]
+    assert review["rounds"][1]["checks"]["small"]["status"] == "MATCH"
+    assert review["moderator_check"]["status"] == "MATCH"
+    assert [row["received_evidence"] for row in checked["calls"]] == [False, False, True, True, True]
+    assert len(calls) == pos + 5
+    for i, (payload, _) in enumerate(calls[pos:]):
+        system = payload["messages"][0]["content"]
+        assert ("ENGINE_EVIDENCE" in system) == (i >= 2)
+        if i >= 2:
+            facts = json.loads(system.split("ENGINE_EVIDENCE ")[1].splitlines()[0])
+            assert facts == geometry
+    assert not cli("ai", profile, "discuss", "No layout")["geometry_review"].get("evidence")
+    print("PASS geometry adjudication, feedback to both peers, local layer coverage and signoff blockers")
     print("PASS MCP initialization, read-only defaults, preview, copy, overwrite refusal and consultation")
 
 

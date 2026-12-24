@@ -1,0 +1,16 @@
+[package]
+name = "sf-power"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core.workspace = true
+sf-db.workspace = true
+sf-gds.workspace = true
+serde.workspace = true
+serde_json.workspace = true

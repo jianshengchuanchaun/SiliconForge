@@ -1,0 +1,61 @@
+{
+  "schema": "siliconforge.row.v1",
+  "top": "DEMO_BUFFER_ROW",
+  "library_sha256": "f7340e5167415995f4002e013240a49f305bb91d4806c607a90608d937ade81d",
+  "dbu_per_micron": 1024,
+  "die": [0, 0, 9216, 2304],
+  "origin": [512, 512],
+  "width": 8192,
+  "height": 1280,
+  "site_width": 128,
+  "orient": "FS",
+  "masters": {
+    "DEMO_BUF": 768,
+    "DEMO_CAP_L": 256,
+    "DEMO_CAP_R": 384,
+    "DEMO_TAP": 384,
+    "DEMO_SPACE_2": 256,
+    "DEMO_SPACE_3": 384,
+    "DEMO_SPACE_5": 640
+  },
+  "cells": [
+    {"name": "U0", "master": "DEMO_BUF"},
+    {"name": "U1", "master": "DEMO_BUF"},
+    {"name": "U2", "master": "DEMO_BUF"},
+    {"name": "U3", "master": "DEMO_BUF"},
+    {"name": "U4", "master": "DEMO_BUF"},
+    {"name": "U5", "master": "DEMO_BUF"}
+  ],
+  "endcaps": {"left": "DEMO_CAP_L", "right": "DEMO_CAP_R"},
+  "tap": {"master": "DEMO_TAP", "offset": 1792, "pitch": 2560},
+  "fillers": ["DEMO_SPACE_5", "DEMO_SPACE_3", "DEMO_SPACE_2"],
+  "rails": [
+    {"net": "VDD", "layer": [40, 0], "text_layer": [40, 3], "y": [1216, 1344], "check_masters": true},
+    {"net": "VSS", "layer": [40, 0], "text_layer": [40, 3], "y": [-64, 64], "check_masters": true}
+  ],
+  "ports": [
+    {"name": "IN", "layer": [40, 0], "text_layer": [40, 3], "rect": [0, 1088, 192, 1216]},
+    {"name": "OUT", "layer": [40, 0], "text_layer": [40, 3], "rect": [9024, 1088, 9216, 1216]}
+  ],
+  "boxes": [
+    {"layer": [40, 0], "rect": [96, 1120, 896, 1184]},
+    {"layer": [40, 0], "rect": [1408, 1120, 1664, 1184]},
+    {"layer": [40, 0], "rect": [2176, 1120, 2816, 1184]},
+    {"layer": [40, 0], "rect": [3328, 1120, 3584, 1184]},
+    {"layer": [40, 0], "rect": [4096, 1120, 5376, 1184]},
+    {"layer": [40, 0], "rect": [5888, 1120, 6144, 1184]},
+    {"layer": [40, 0], "rect": [6656, 1120, 9120, 1184]},
+    {"layer": [42, 0], "rect": [512, 448, 704, 576]},
+    {"layer": [42, 0], "rect": [8512, 1728, 8704, 1856]}
+  ],
+  "labels": [
+    {"layer": [87, 5], "at": [4608, 256], "text": "DEMO"}
+  ],
+  "via_arrays": [
+    {"layer": [41, 0], "window": [544, 496, 672, 528], "tile": [32, 32], "pitch": [64, 64], "grid": 16, "min_tiles": 2},
+    {"layer": [41, 0], "window": [8544, 1776, 8672, 1808], "tile": [32, 32], "pitch": [64, 64], "grid": 16, "min_tiles": 2}
+  ],
+  "density": [
+    {"layer": [70, 0], "window": [512, 1984, 8704, 2112], "tile": [96, 64], "pitch": [256, 128], "grid": 16, "min_tiles": 32}
+  ]
+}

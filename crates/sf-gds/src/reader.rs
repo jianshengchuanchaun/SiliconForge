@@ -318,7 +318,7 @@ fn point(bytes: &[u8]) -> Point {
 pub fn decode(bytes: &[u8]) -> Result<Document, Error> {
     let mut r = Reader { bytes, pos: 0 };
     let version = u16::from_be_bytes(r.fixed(HEADER)?);
-    if version != 600 {
+    if !matches!(version, 5 | 600) {
         return Err(Error::Unsupported(
             0,
             format!("unsupported GDS version {version}"),
@@ -358,7 +358,14 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Error> {
         layout.cells.insert(id, cell);
     }
     r.fixed::<0>(ENDLIB)?;
-    if r.pos != bytes.len() {
+    // Both supported headers can end on a padded physical stream block.
+    // Only unused bytes of the last block may follow ENDLIB, all zero.
+    let tail = &bytes[r.pos..];
+    if !tail.is_empty()
+        && (tail.len() >= LEGACY_BLOCK_BYTES
+            || !bytes.len().is_multiple_of(LEGACY_BLOCK_BYTES)
+            || tail.iter().any(|&b| b != 0))
+    {
         return Err(Error::Unsupported(
             r.pos,
             "trailing data after ENDLIB".into(),
@@ -366,6 +373,8 @@ pub fn decode(bytes: &[u8]) -> Result<Document, Error> {
     }
     let summaries = layout.inspect().map_err(Error::Hierarchy)?;
     Ok(Document {
+        version,
+        padded: !tail.is_empty(),
         name,
         dates,
         units,

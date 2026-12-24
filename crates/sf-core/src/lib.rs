@@ -4,6 +4,7 @@ use std::fmt;
 
 mod geometry;
 mod placement;
+pub mod sha256;
 pub use geometry::{Path, Polygon, Text};
 pub use placement::{Array, BinaryReal, Transform};
 

@@ -1,7 +1,21 @@
 {
-  "version": "0.4.0",
+  "version": "0.19.0",
   "executable": "siliconforge",
   "commands": [
+    {
+      "name": "feedback",
+      "args": [
+        {"name":"operation","type":"enum","values":["inspect","compare","auto","repair"]}
+      ],
+      "usage": [
+        "feedback inspect TRIAL NEW.json [--plan PLAN.json]",
+        "feedback compare TRIAL CANDIDATE NEW.json [--plan PLAN.json]",
+        "feedback auto TRIAL NEW_DIR CANDIDATES ADAPTER.py SHA256 --authorize-verify",
+        "feedback repair TRIAL PLAN.json NEW_DIR ADAPTER.py SHA256 --authorize-verify"
+      ],
+      "returns": {"schema":"siliconforge.verification-feedback.v1","release_allowed":false,"waivers_applied":0},
+      "example": "siliconforge feedback inspect run/trial-0 review.json"
+    },
     {
       "name": "inspect",
       "args": [
@@ -14,7 +28,7 @@
         {
           "name": "input",
           "type": "path",
-          "format": "GDSII v600"
+          "format": "GDSII header 600 or 5"
         }
       ],
       "returns": {
@@ -37,7 +51,9 @@
           "array": "null | {columns, rows, column_end, row_end}",
           "properties": "[attribute_number, value][]",
           "length_unit": "DBU"
-        }
+        },
+        "stream_version": "5 | 600",
+        "block_padded": "boolean"
       },
       "example": "siliconforge inspect --details examples/matrix.gds"
     },
@@ -47,7 +63,7 @@
         {
           "name": "input",
           "type": "path",
-          "format": "GDSII v600"
+          "format": "GDSII header 600 or 5"
         },
         {
           "name": "output",
@@ -68,7 +84,7 @@
         {
           "name": "input",
           "type": "path",
-          "format": "GDSII v600"
+          "format": "GDSII header 600 or 5"
         },
         {
           "name": "output",
@@ -181,7 +197,8 @@
         "verification": {
           "drc": "NOT_RUN",
           "lvs": "NOT_RUN"
-        }
+        },
+        "geometry_review": "Discuss with a frozen cell only. Engine evidence, per-round claims, comparisons, moderator check and review status"
       }
     },
     {
@@ -207,19 +224,402 @@
           "optional": true,
           "requires": "--config",
           "default": false
+        },
+        {
+          "name": "--layermap",
+          "type": "path",
+          "optional": true
+        },
+        {
+          "name": "--signoff-profile",
+          "type": "path",
+          "optional": true
+        },
+        {
+          "name": "--eda-host",
+          "type": "string",
+          "optional": true,
+          "requires": "--signoff-profile"
+        },
+        {
+          "name": "--allow-repair",
+          "type": "flag",
+          "optional": true,
+          "default": false,
+          "requires": "--signoff-profile"
+        },
+        {
+          "name": "--source",
+          "type": "path",
+          "optional": true,
+          "requires": "--signoff-profile"
+        },
+        {
+          "name": "--compare-drc",
+          "type": "pair of run paths",
+          "optional": true
         }
       ],
       "transport": "stdio",
       "tools": [
         "layout_summary",
         "cell_summary",
-        "preview_box"
+        "preview_box",
+        "verify_geometry",
+        "review_status"
       ],
       "optional_tools": {
         "--output": "save_box",
-        "--config": "ai_consult"
+        "--config": "ai_consult",
+        "--layermap": "check_layers",
+        "--signoff-profile": [
+          "pdk_check",
+          "run_drc",
+          "run_lvs",
+          "run_signoff"
+        ],
+        "--allow-repair": "repair_and_verify",
+        "--compare-drc": "compare_drc"
       },
-      "returns": "JSON-RPC 2.0 stream"
+      "returns": "JSON-RPC 2.0 stream",
+      "database_mode": {
+        "args": "--design-db DB [--allow-step PHASE ACTOR | --allow-analysis KIND INPUT SHA256 NEW_DIR]",
+        "analysis": "run_analysis runs one pinned local equiv-synth, equiv-route, simulate-gate, formal, power, hold-eco, power-eco, access-eco, pex or pex-routed import at expected_head. The host selects the new directory. No remote execution.",
+        "read_only": ["design_status","query_object","list_modules","diff_revision"],
+        "write": "run_module requires an explicit single phase grant and expected_head",
+        "phases": ["synth","place","route","stream","sta"],
+        "host_only": ["verify","adapter","approval"],
+        "release_allowed": false
+      },
+      "counter_mode": {
+        "args": "--counter-project PROJECT.json NEW_DIR",
+        "initial_tools": ["build_status", "compile_counter"],
+        "release_allowed": false,
+        "scope": "Host-selected one-shot compile only. Verification requires an operator adapter outside MCP."
+      },
+      "row_mode": {
+        "args": "--row-project PROJECT.json NEW_DIR [--eda-host USER@HOST]",
+        "initial_tools": ["build_status", "run_row_flow"],
+        "after_attempt": "build_status",
+        "max_trials": 3,
+        "release_allowed": false
+      },
+      "project_mode": {
+        "args": "--project PROJECT.json NEW_DIR [--pdk-template FILE | --signoff-profile FILE] [--eda-host USER@HOST] [--source FILE.cdl]",
+        "initial_tools": [
+          "build_status",
+          "run_backend"
+        ],
+        "after_success": "Refresh tools/list to inspect GDS and check profile availability."
+      }
+    },
+    {
+      "name": "verify-geometry",
+      "args": [
+        {
+          "name": "input",
+          "type": "path"
+        },
+        {
+          "name": "cell",
+          "type": "string"
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.geometry.v1"
+      }
+    },
+    {
+      "name": "review-status",
+      "args": [
+        {
+          "name": "input",
+          "type": "path"
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.review.v1"
+      }
+    },
+    {
+      "name": "check-layers",
+      "args": [
+        {
+          "name": "input",
+          "type": "path"
+        },
+        {
+          "name": "map",
+          "type": "path or - for stdin"
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.layer-coverage.v1"
+      }
+    },
+    {
+      "name": "pdk-check",
+      "args": [
+        {
+          "name": "profile",
+          "type": "path"
+        },
+        {
+          "name": "--source",
+          "type": "path",
+          "optional": true
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.pdk-check.v1",
+        "release_allowed": false
+      }
+    },
+    {
+      "name": "signoff",
+      "args": [
+        {
+          "name": "input",
+          "type": "path"
+        },
+        {
+          "name": "profile",
+          "type": "path"
+        },
+        {
+          "name": "--mode",
+          "type": "enum",
+          "values": [
+            "drc",
+            "lvs",
+            "both",
+            "repair"
+          ],
+          "optional": true,
+          "default": "both"
+        },
+        {
+          "name": "--eda-host",
+          "type": "string",
+          "optional": true
+        },
+        {
+          "name": "--source",
+          "type": "path",
+          "optional": true
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.signoff.v1",
+        "release_allowed": false,
+        "human_approval": "PENDING",
+        "outcome": "string",
+        "run_id": "string",
+        "checked": "input verdicts if executed",
+        "baseline": "reference verdicts if executed",
+        "recheck": "candidate verdicts if executed"
+      }
+    },
+    {
+      "name": "implement",
+      "args": [
+        {
+          "name": "project",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "new_run_dir",
+          "type": "path",
+          "optional": false
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.build.v1",
+        "release_allowed": false
+      }
+    },
+    {
+      "name": "stream-out",
+      "args": [
+        {
+          "name": "routed_dir",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "library",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "route",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "stream",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "new_gds",
+          "type": "path",
+          "optional": false
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.stream-out.v1",
+        "release_allowed": false
+      }
+    },
+    {
+      "name": "db",
+      "args": [
+        {"name":"operation","type":"enum","values":["init","build","explore","tune","tune-hold","tune-timing","check-rtl","simulate-rtl","simulate-gate","equiv-synth","equiv-route","formal","power","pex","pex-routed","hold-eco","power-eco","access-eco","postfill","tune-postfill","modules","status","step","query","changes","verify"]}
+      ],
+      "usage": [
+        "db init PROJECT.json NEW_DB",
+        "db build PROJECT.json NEW_DIR",
+        "db explore NEW_DIR PROJECT.json [PROJECT.json ...]",
+        "db tune DB NEW_DIR NET_BUDGET",
+        "db tune-hold DB NEW_DIR PORT_BUDGET",
+        "db tune-timing DB NEW_DIR CANDIDATES",
+        "db check-rtl SOURCE.v",
+        "db simulate-rtl SOURCE.v NEW_DIR [--top NAME] [--cycles N | --vectors FILE.json]",
+        "db simulate-gate DB NEW_DIR [--cycles N | --vectors FILE.json]",
+        "db equiv-synth DB NEW_DIR [--map STATE_MAP.json]",
+        "db equiv-route DB NEW_DIR [--map STATE_MAP.json]",
+        "db formal DB STATE_MAP.json NEW_DIR",
+        "db power DB DC_PROFILE.json NEW_DIR",
+        "db power-eco DB POLICY.json NEW_DIR",
+        "db access-eco VERIFIED_DB POLICY.json NEW_DIR",
+        "db hold-eco DB POLICY.json NEW_DIR",
+        "db pex VERIFIED_DB RECEIPT.json NEW_DIR",
+        "db pex-routed VERIFIED_DB RECEIPT.json NEW_DIR",
+        "db postfill VERIFIED_DB NEW_DIR",
+        "db tune-postfill VERIFIED_DB NEW_DIR CANDIDATES",
+        "db query DB rtl:TOP.INSTANCE [REVISION]",
+        "db modules",
+        "db status DB",
+        "db step DB PHASE HEAD ACTOR",
+        "db query DB OBJECT_ID [REVISION]",
+        "db query DB clock:0 [REVISION]",
+        "db query DB timing:setup [REVISION]",
+        "db query DB timing:hold [REVISION]",
+        "db changes DB REVISION",
+        "db verify DB HEAD RESULT.json SHA256 MARKERS_SHA256"
+      ],
+      "returns": {"schemas":["siliconforge.db-status.v1","siliconforge.fabric-result.v1","siliconforge.object.v1","siliconforge.delta.v1","siliconforge.modules.v1","siliconforge.explore.v1","siliconforge.tuning.v1","siliconforge.hold-tuning.v1"]},
+      "projects": ["siliconforge.counter-project.v1","siliconforge.rtl-project.v1"],
+      "timing": {"optional":true,"inputs":["library","library_sha256","sdc","sdc_sha256"],"report":"siliconforge.sta.v1","binding":"pre_fill_routing","bundle":"siliconforge.sta-corners.v1","spef":"build/routing.spef"},
+      "example": "siliconforge db build examples/counter/project.json run-db"
+    },
+    {
+      "name": "synth",
+      "args": [{"name":"rtl","type":"path"},{"name":"map","type":"path","format":"siliconforge.synthesis-map.v1"}],
+      "returns": {"schema":"siliconforge.synthesis.v1","stage":"mapped","release_allowed":false},
+      "example": "siliconforge synth examples/counter/counter.v examples/counter/map.json"
+    },
+    {
+      "name": "compile",
+      "args": [{"name":"project","type":"path","format":"siliconforge.counter-project.v1"},{"name":"new_run_dir","type":"path","must_not_exist":true}],
+      "returns": {"schema":"siliconforge.fabric-result.v1","release_allowed":false},
+      "example": "siliconforge compile examples/counter/project.json run-counter"
+    },
+    {
+      "name": "rtl-flow",
+      "aliases": ["counter-flow"],
+      "args": [{"name":"plan","type":"path","format":"siliconforge.counter-flow.v1"},{"name":"new_run_dir","type":"path","must_not_exist":true},{"name":"--adapter","type":"flag"},{"name":"trusted_adapter","type":"path"},{"name":"adapter_sha256","type":"string"}],
+      "returns": {"schema":"siliconforge.counter-history.v1","release_allowed":false,"waivers_applied":0},
+      "warning": "The operator explicitly authorizes execution of the local Python adapter. Never use untrusted code or a digest supplied by an agent."
+    },
+    {
+      "name": "row-plan",
+      "args": [{"name":"plan","type":"path","format":"siliconforge.row.v1"}],
+      "returns": {"schema":"siliconforge.row-report.v1","stage":"planned","release_allowed":false}
+    },
+    {
+      "name": "row-assemble",
+      "args": [{"name":"plan","type":"path"},{"name":"library","type":"path"},{"name":"new_gds","type":"path"}],
+      "returns": {"schema":"siliconforge.row-report.v1","stage":"assembled","release_allowed":false}
+    },
+    {
+      "name": "row-flow",
+      "args": [{"name":"project","type":"path","format":"siliconforge.row-project.v1"},{"name":"new_run_dir","type":"path"},{"name":"--eda-host","type":"string","optional":true}],
+      "returns": {"schema":"siliconforge.row-result.v1","release_allowed":false,"waivers_applied":0}
+    },
+    {
+      "name": "close-loop",
+      "args": [
+        {
+          "name": "plan",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "new_run_dir",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "--eda-host",
+          "type": "string",
+          "optional": true
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.closure-result.v1",
+        "release_allowed": false
+      }
+    },
+    {
+      "name": "bind-layout",
+      "args": [
+        {
+          "name": "layout",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "template",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "new_profile_dir",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "--source",
+          "type": "path",
+          "optional": true
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.pdk-check.v1",
+        "release_allowed": false
+      }
+    },
+    {
+      "name": "compare-drc",
+      "args": [
+        {
+          "name": "old_run",
+          "type": "path",
+          "optional": false
+        },
+        {
+          "name": "new_run",
+          "type": "path",
+          "optional": false
+        }
+      ],
+      "returns": {
+        "schema": "siliconforge.drc-comparison.v1",
+        "release_allowed": false
+      }
     }
   ],
   "failure": {
@@ -235,7 +635,9 @@
         "Mismatch",
         "InvalidEdit",
         "AI",
-        "MCP"
+        "MCP",
+        "Geometry",
+        "LayerMap"
       ],
       "message": "string"
     }

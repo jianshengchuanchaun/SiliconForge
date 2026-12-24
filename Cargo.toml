@@ -1,16 +1,21 @@
 [workspace]
-members = ["crates/sf-core", "crates/sf-gds", "crates/sf-cli", "crates/sf-viewer", "crates/sf-ai"]
+members = ["crates/sf-core", "crates/sf-gds", "crates/sf-cli", "crates/sf-viewer", "crates/sf-ai", "crates/sf-physical", "crates/sf-db", "crates/sf-agent", "crates/sf-sta", "crates/sf-power", "rtl2gds/backend", "rtl2gds/coordinator"]
 default-members = ["crates/sf-cli"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.21.0"
 license = "MIT"
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
+sf-power = { path = "crates/sf-power" }
+sf-sta = { path = "crates/sf-sta" }
+sf-db = { path = "crates/sf-db" }
+sf-agent = { path = "crates/sf-agent" }
 sf-core = { path = "crates/sf-core" }
+sf-physical = { path = "crates/sf-physical" }
 sf-gds = { path = "crates/sf-gds" }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }

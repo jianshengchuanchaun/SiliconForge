@@ -3,24 +3,29 @@ use egui::{Align, Layout, RichText, Ui, vec2};
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.);
-    ui.label(RichText::new(text).size(11.).strong().color(MUTED));
+    ui.label(
+        RichText::new(text)
+            .size(11.)
+            .strong()
+            .color(crate::theme::color(ui, MUTED)),
+    );
 }
 
 fn row(ui: &mut Ui, name: &str, value: impl ToString) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).color(MUTED));
+        ui.label(RichText::new(name).color(crate::theme::color(ui, MUTED)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.monospace(value.to_string());
         });
     });
 }
 
-fn brand(ui: &mut Ui) {
+fn brand(ui: &mut Ui) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(27., 27.), egui::Sense::hover());
     for i in (0..3).rev() {
         let center = r.center() + vec2(0., (i as f32 - 1.) * 5.);
         let c = if i == 0 {
-            ACCENT
+            crate::theme::color(ui, ACCENT)
         } else {
             Color32::from_rgb(46, 131, 134)
         };
@@ -32,12 +37,14 @@ fn brand(ui: &mut Ui) {
             egui::Stroke::new(1.0_f32, BG),
         ));
     }
-    ui.label(
-        RichText::new("SiliconForge")
+    ui.button(
+        RichText::new("工作台")
             .strong()
-            .size(19.)
-            .color(Color32::WHITE),
-    );
+            .size(15.)
+            .color(crate::theme::color(ui, ACCENT)),
+    )
+    .on_hover_text("返回 SiliconForge Studio  ·  保留当前版图")
+    .clicked()
 }
 
 impl App {
@@ -48,8 +55,10 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.set_height(43.);
                     ui.add_space(4.);
-                    brand(ui);
-                    ui.add_space(16.);
+                    if brand(ui) {
+                        self.go_home = true;
+                    }
+                    ui.add_space(6.);
                     if ui.button("New").clicked() && self.can_discard() {
                         self.replace_doc(Self::from_doc(
                             Editor::blank().into_document(),
@@ -75,9 +84,20 @@ impl App {
                     }
                     ui.toggle_value(
                         &mut self.assistant.open,
-                        RichText::new("AI").strong().color(ACCENT),
+                        RichText::new("AI")
+                            .strong()
+                            .color(crate::theme::color(ui, ACCENT)),
                     )
                     .on_hover_text("Model routing and discussion");
+                    ui.toggle_value(&mut self.digital.open, "Backend")
+                        .on_hover_text("Design database, RTL synthesis, placement and routing");
+                    let busy = self.pdk.busy();
+                    ui.toggle_value(&mut self.pdk.open, if busy { "PDK …" } else { "PDK" })
+                        .on_hover_text("Load process kit · Calibre DRC / LVS");
+                    ui.toggle_value(&mut self.review.open, "Review")
+                        .on_hover_text(
+                            "Inspect local DRC and LVS reports and record a human decision",
+                        );
                     ui.separator();
                     if ui
                         .add_enabled(self.editor.can_undo(), egui::Button::new("Undo"))
@@ -96,7 +116,8 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(6.);
                         ui.label(
-                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).color(MUTED),
+                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .color(crate::theme::color(ui, MUTED)),
                         );
                         ui.separator();
                         ui.add(
@@ -106,7 +127,7 @@ impl App {
                                     if self.dirty { "* " } else { "" },
                                     self.name
                                 ))
-                                .color(ACCENT),
+                                .color(crate::theme::color(ui, ACCENT)),
                             )
                             .truncate(),
                         );
@@ -153,6 +174,13 @@ impl App {
                     {
                         self.fit = true;
                     }
+                    if ui
+                        .add_enabled(!self.history.is_empty(), egui::Button::new("Back"))
+                        .on_hover_text("Backspace · previous cell and zoom")
+                        .clicked()
+                    {
+                        self.back();
+                    }
                     ui.checkbox(&mut self.grid, "Grid");
                     ui.label("Snap");
                     ui.add(
@@ -162,8 +190,11 @@ impl App {
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(6.);
-                        ui.colored_label(ACCENT, format!("{} / {}", self.layer.0, self.layer.1));
-                        ui.colored_label(MUTED, "Draw layer");
+                        ui.colored_label(
+                            crate::theme::color(ui, ACCENT),
+                            format!("{} / {}", self.layer.0, self.layer.1),
+                        );
+                        ui.colored_label(crate::theme::color(ui, MUTED), "Draw layer");
                     });
                 });
                 ui.add_space(3.);
@@ -181,7 +212,12 @@ impl App {
                     ));
                     ui.separator();
                     if self.limited {
-                        ui.colored_label(Color32::YELLOW, "Preview limit reached · Zoom in");
+                        ui.colored_label(
+                            crate::theme::color(ui, Color32::LIGHT_YELLOW),
+                            "Preview limit reached · Zoom in",
+                        );
+                    } else if let Some(status) = self.large.status() {
+                        ui.colored_label(crate::theme::color(ui, ACCENT), status);
                     } else {
                         let summary = self.editor.document().summaries()[&self.cell];
                         let total = summary
@@ -189,7 +225,10 @@ impl App {
                             .saturating_add(summary.polygon_occurrences)
                             .saturating_add(summary.path_occurrences)
                             .saturating_add(summary.text_occurrences);
-                        ui.colored_label(MUTED, format!("{total} objects"));
+                        ui.colored_label(
+                            crate::theme::color(ui, MUTED),
+                            format!("{total} objects"),
+                        );
                     }
                     ui.separator();
                     let help = if !self.notice.is_empty() {
@@ -221,39 +260,8 @@ impl App {
                     .show(ui, |ui| {
                         ui.add_space(7.);
                         heading(ui, "CELL HIERARCHY");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("Filter cells")
-                                .desired_width(f32::INFINITY),
-                        );
-                        let mut pick = None;
-                        let doc = self.editor.document();
-                        let mut ids: Vec<_> = doc.layout().cells.keys().collect();
-                        ids.sort_by_key(|id| !doc.summaries()[*id].top);
-                        egui::ScrollArea::vertical()
-                            .id_salt("names")
-                            .max_height(168.)
-                            .show(ui, |ui| {
-                                let filter = self.search.to_lowercase();
-                                for id in ids {
-                                    if !id.0.to_lowercase().contains(&filter) {
-                                        continue;
-                                    }
-                                    let top = doc.summaries()[id].top;
-                                    let label =
-                                        format!("{}{}", if top { "◆  " } else { "      " }, id.0);
-                                    if ui
-                                        .selectable_label(
-                                            id == &self.cell,
-                                            RichText::new(label).monospace(),
-                                        )
-                                        .clicked()
-                                    {
-                                        pick = Some(id.clone());
-                                    }
-                                }
-                            });
-                        if let Some(id) = pick {
+                        if let Some(id) = self.browser.show(ui, self.editor.document(), &self.cell)
+                        {
                             self.focus(id);
                         }
                         ui.add_space(4.);
@@ -289,15 +297,31 @@ impl App {
                                 }
                             });
                         });
+                        let matched = self.pdk.matches_layout(self.source_sha256.as_deref());
                         egui::ScrollArea::vertical()
                             .id_salt("layers")
                             .max_height(246.)
-                            .show(ui, |ui| {
-                                for (key, s) in &mut self.layers {
+                            .show_rows(ui, 26., self.layers.len(), |ui, range| {
+                                for (key, s) in
+                                    self.layers.iter_mut().skip(range.start).take(range.len())
+                                {
                                     ui.horizontal(|ui| {
                                         ui.checkbox(&mut s.visible, "").on_hover_text("Show layer");
-                                        ui.color_edit_button_srgba(&mut s.color);
-                                        let label = format!("{:>3} / {:<3}", key.0, key.1);
+                                        let mut swatch =
+                                            crate::theme::layer(s.color, ui.visuals().dark_mode);
+                                        if ui.color_edit_button_srgba(&mut swatch).changed() {
+                                            s.color = swatch;
+                                        }
+                                        let alias = if matched {
+                                            self.pdk.layer_label(*key)
+                                        } else {
+                                            None
+                                        };
+                                        let label = if let Some(name) = alias {
+                                            format!("{name}  {}/{}", key.0, key.1)
+                                        } else {
+                                            format!("{:>3} / {:<3}", key.0, key.1)
+                                        };
                                         if ui
                                             .selectable_label(
                                                 *key == self.layer,
@@ -308,8 +332,11 @@ impl App {
                                             self.layer = *key;
                                             s.visible = true;
                                         }
-                                        if *key == self.layer {
-                                            ui.colored_label(ACCENT, "Edit");
+                                        if *key == self.layer && !matched {
+                                            ui.colored_label(
+                                                crate::theme::color(ui, ACCENT),
+                                                "Edit",
+                                            );
                                         }
                                     });
                                 }
@@ -350,7 +377,7 @@ impl App {
         let c = &doc.layout().cells[&self.cell];
         if let Some(key) = self.selected {
             heading(ui, "SELECTION");
-            ui.colored_label(ACCENT, format!("{key:?}"));
+            ui.colored_label(crate::theme::color(ui, ACCENT), format!("{key:?}"));
             let mut child = None;
             match key {
                 Element::Rectangle(i) => {
@@ -396,7 +423,7 @@ impl App {
             }
         } else {
             heading(ui, "ACTIVE CELL");
-            ui.colored_label(ACCENT, &self.cell.0);
+            ui.colored_label(crate::theme::color(ui, ACCENT), &self.cell.0);
             let s = doc.summaries()[&self.cell];
             row(ui, "Rectangles", s.occurrences);
             row(ui, "Polygons", s.polygon_occurrences);
@@ -404,7 +431,7 @@ impl App {
             row(ui, "Labels", s.text_occurrences);
             row(ui, "DBU", format!("{:.3} nm", self.um() * 1000.));
             if s.bbox_estimated {
-                ui.colored_label(MUTED, "Estimated bounds");
+                ui.colored_label(crate::theme::color(ui, MUTED), "Estimated bounds");
             }
         }
     }
