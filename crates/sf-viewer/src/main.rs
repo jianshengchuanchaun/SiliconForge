@@ -4,6 +4,7 @@ mod automation;
 mod browser;
 mod canvas;
 mod digital;
+mod fonts;
 mod large;
 mod locator;
 mod markers;
@@ -448,7 +449,7 @@ fn main() -> eframe::Result {
         "SiliconForge Studio",
         options,
         Box::new(|cc| {
-            assistant::fonts(&cc.egui_ctx);
+            fonts::install(&cc.egui_ctx);
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let mut style = (*cc.egui_ctx.style()).clone();
             style.visuals = egui::Visuals::dark();
