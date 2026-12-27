@@ -13,9 +13,13 @@ use std::{
     time::Duration,
 };
 mod catalog;
+mod chat;
+pub(crate) use chat::chat_button;
 mod closure;
 mod icons;
 mod interface;
+pub(crate) use icons::mark;
+pub(crate) use interface::count;
 mod remote;
 #[cfg(test)]
 mod tests;
@@ -28,11 +32,13 @@ pub(crate) struct Launch {
     watch: Vec<PathBuf>,
     tracking: Vec<String>,
     pub(super) direct: bool,
+    chat: bool,
     selection: Option<String>,
     tool: Option<String>,
     agent: bool,
     message: String,
     user_store: Option<PathBuf>,
+    hold_results: Option<PathBuf>,
     db: Option<PathBuf>,
     project: Option<PathBuf>,
 }
@@ -73,8 +79,12 @@ impl Launch {
                 launch.selection = value().map(|p| p.to_string_lossy().to_string());
             } else if arg == "--studio-module" {
                 launch.tool = value().map(|p| p.to_string_lossy().to_string());
+            } else if arg == "--studio-chat" {
+                launch.chat = true;
             } else if arg == "--studio-agent" {
                 launch.agent = true;
+            } else if arg == "--studio-hold-results" {
+                launch.hold_results = value().map(PathBuf::from);
             } else if arg == "--studio-store" {
                 launch.user_store = value().map(PathBuf::from);
             } else if arg == "--eda-host" {
@@ -139,6 +149,7 @@ enum Command {
     Output(PathBuf, Option<PathBuf>),
     VerifyOutput(PathBuf),
     Trace(String),
+    JumpLayout(String),
     BackToCanvas,
     ReviewRun(PathBuf),
     OpenTrial(PathBuf),
@@ -150,15 +161,41 @@ struct Prepared {
     saved: Vec<u8>,
     sha: String,
 }
+fn matches_canvas(project: &Project, app: &App) -> bool {
+    project.gds == app.source_path
+        && project
+            .gds_sha256
+            .as_ref()
+            .is_none_or(|expected| app.source_sha256.as_ref() == Some(expected))
+}
+
+fn same_project(a: &Project, b: &Project) -> bool {
+    a.id == b.id
+        && a.project == b.project
+        && a.project_sha256 == b.project_sha256
+        && a.db == b.db
+        && a.snapshot_head == b.snapshot_head
+        && a.gds == b.gds
+        && a.gds_sha256 == b.gds_sha256
+        && a.review == b.review
+        && a.history == b.history
+        && a.profile == b.profile
+}
+
 struct Loading {
+    owner: Project,
     path: PathBuf,
     target: Tool,
     object: Option<String>,
+    // Only a conversation-owned reader expires when its initiating turn ends.
+    chat: Option<(u64, &'static str)>,
     rx: mpsc::Receiver<Result<Prepared, String>>,
 }
 pub(crate) struct Studio {
     app: App,
     screen: Screen,
+    shell: interface::Shell,
+    chat: chat::Chat,
     agent: bool,
     active: Option<Project>,
     catalog: catalog::Catalog,
@@ -177,7 +214,8 @@ pub(crate) struct Studio {
     watch: Vec<PathBuf>,
 }
 impl Studio {
-    pub(crate) fn start(app: App, launch: Launch, host: String) -> Self {
+    pub(crate) fn start(mut app: App, launch: Launch, host: String) -> Self {
+        app.manual_document_change = false;
         let (catalog, warning) = catalog::Catalog::open(launch.manifest, launch.user_store);
         let appearance = crate::theme::Appearance::load(catalog.store.as_deref(), launch.dark);
         let mut watch = launch.watch;
@@ -199,7 +237,7 @@ impl Studio {
             active = catalog
                 .items
                 .iter()
-                .find(|p| p.gds.is_some() && p.gds == app.source_path)
+                .find(|p| p.gds.is_some() && matches_canvas(p, &app))
                 .cloned()
                 .or_else(|| {
                     let primary = launch
@@ -215,13 +253,26 @@ impl Studio {
                 });
             editor_owner = active.clone();
         }
-        let first = launch.tool.and_then(|name| {
+        let mut closure = closure::Closure::default();
+        let mut first = launch.tool.and_then(|name| {
             let result = interface::named(&name);
             if result.is_none() {
                 message = format!("未知的工作区 {name}");
             }
             result
         });
+        if let Some(root) = launch.hold_results
+            && !launch.direct
+        {
+            if let Some(db) = active.as_ref().and_then(|p| p.db.as_deref()) {
+                if let Err(e) = closure.observe(db, root) {
+                    message = e;
+                }
+                first = Some(Tool::Closure);
+            } else {
+                message = "请同时指定已绑定验证修订的工程。".into();
+            }
+        }
         let screen = if launch.direct {
             Screen::Editor
         } else if launch.agent {
@@ -234,6 +285,8 @@ impl Studio {
             catalog,
             agent: launch.agent,
             screen,
+            shell: Default::default(),
+            chat: chat::Chat::new(launch.chat, launch.agent),
             active,
             message,
             host,
@@ -245,7 +298,7 @@ impl Studio {
             history_loaded: launch.direct,
             appearance,
             verification: Default::default(),
-            closure: Default::default(),
+            closure,
             watch,
             remote,
         }
@@ -257,8 +310,35 @@ impl Studio {
         self.active.as_ref()?.db.as_deref()
     }
     fn is_current(&self) -> bool {
-        self.editor_owner.as_ref().map(|p| &p.id) == self.active.as_ref().map(|p| &p.id)
-            && self.active.as_ref().and_then(|p| p.gds.as_ref()) == self.app.source_path.as_ref()
+        match (&self.editor_owner, &self.active) {
+            (Some(owner), Some(active)) => {
+                same_project(owner, active) && matches_canvas(active, &self.app)
+            }
+            (None, None) => self.app.source_path.is_none(),
+            _ => false,
+        }
+    }
+    // Explicit toolbar opens, saves and resets invalidate requests even if
+    // the new document has the same path. Prepared Studio loads bypass this.
+    fn refresh_manual_canvas(&mut self) -> bool {
+        if !std::mem::take(&mut self.app.manual_document_change) {
+            return false;
+        }
+        self.loading = None;
+        self.history_loaded = false;
+        self.active = self.app.source_path.as_ref().map(|p| {
+            self.catalog
+                .items
+                .iter()
+                .find(|v| matches_canvas(v, &self.app))
+                .cloned()
+                .unwrap_or_else(|| catalog::local(p))
+        });
+        if let Some(item) = &self.active {
+            let _ = self.catalog.touch(item);
+        }
+        self.editor_owner = self.active.clone();
+        true
     }
     fn ready(&mut self) -> bool {
         if self.tasks.busy() || self.closure.busy() {
@@ -273,9 +353,12 @@ impl Studio {
         }
     }
     fn select(&mut self, p: Project) -> bool {
-        if self.active.as_ref().is_some_and(|a| {
-            a.id == p.id && a.project == p.project && a.db == p.db && a.gds == p.gds
-        }) {
+        self.select_project(p, true)
+    }
+    // Keep the row under the pointer stable between clicks. Only opening
+    // an item commits its position to the recent-projects list.
+    fn select_project(&mut self, p: Project, promote: bool) -> bool {
+        if self.active.as_ref().is_some_and(|a| same_project(a, &p)) {
             return true;
         }
         if !(self.active.is_none()
@@ -287,8 +370,12 @@ impl Studio {
             return false;
         }
         self.message.clear();
-        self.catalog.touch(&p).unwrap_or_else(|e| self.message = e);
+        if promote {
+            self.catalog.touch(&p).unwrap_or_else(|e| self.message = e);
+        }
+        self.loading = None;
         self.active = Some(p);
+        self.chat_bind();
         true
     }
     fn sample(&mut self) -> bool {
@@ -298,20 +385,25 @@ impl Studio {
         };
         self.select(p)
     }
-    fn associate(&mut self, p: PathBuf) -> bool {
-        let item = self
-            .catalog
-            .items
-            .iter()
-            .find(|a| a.project.as_ref() == Some(&p) || a.gds.as_ref() == Some(&p))
-            .cloned()
-            .unwrap_or_else(|| catalog::local(&p));
-        self.select(item)
+    // Opening an input explicitly is a new read, even at the same path.
+    // Only a chosen run can attach its database, layout and history.
+    fn reopen(&mut self, p: Project) -> bool {
+        if !self.active.as_ref().is_some_and(|a| same_project(a, &p)) {
+            return self.select(p);
+        }
+        if self.workspace.saving() || !self.ready() {
+            return false;
+        }
+        self.message.clear();
+        self.catalog.touch(&p).unwrap_or_else(|e| self.message = e);
+        self.active = Some(p);
+        self.reset_workspace();
+        true
     }
     fn open_file(&mut self, p: PathBuf) {
         if catalog::layout(&p) {
-            if self.select(catalog::local(&p)) {
-                self.open_editor(Tool::Layout, None);
+            if self.reopen(catalog::local(&p)) {
+                self.load_editor(Tool::Layout, None, true);
             }
         } else if p
             .extension()
@@ -321,7 +413,7 @@ impl Studio {
                 self.message = e;
                 return;
             }
-            if self.associate(p) {
+            if self.reopen(catalog::local(&p)) {
                 self.screen = if self.agent {
                     Screen::Flow
                 } else {
@@ -336,6 +428,13 @@ impl Studio {
         if self.loading.is_some() || self.workspace.saving() {
             return;
         }
+        let before = (self.screen, self.agent, self.chat.center);
+        self.apply_command(cmd);
+        if before != (self.screen, self.agent, self.chat.center) {
+            self.chat_navigation();
+        }
+    }
+    fn apply_command(&mut self, cmd: Command) {
         match cmd {
             Command::Home => self.screen = Screen::Home,
             Command::ToggleTheme => unreachable!("theme handled in the UI frame"),
@@ -374,6 +473,8 @@ impl Studio {
             Command::Mode(agent) => {
                 let in_flow = self.screen == Screen::Flow;
                 self.agent = agent;
+                self.chat.center = agent;
+                self.chat.focus = agent;
                 if !agent {
                     self.tasks.pause();
                 }
@@ -428,7 +529,7 @@ impl Studio {
                         .find(|p| p.db.as_ref() == Some(&db))
                         .cloned()
                         .unwrap_or_else(|| catalog::output(db, None, None));
-                    if self.select(item) {
+                    if self.reopen(item) {
                         self.open_editor(Tool::Db, None);
                     }
                 }
@@ -438,7 +539,7 @@ impl Studio {
                     self.message = e;
                     return;
                 }
-                self.associate(p);
+                self.reopen(catalog::local(&p));
             }
             Command::Recent(i, open) => {
                 if let Some(p) = self.catalog.items.get(i).cloned() {
@@ -449,20 +550,26 @@ impl Studio {
                     } else {
                         Tool::Module(Module::Rtl)
                     };
-                    if self.select(p) && open {
-                        self.launch(target);
+                    if !open {
+                        self.select_project(p, false);
+                    } else if self.reopen(p) {
+                        if target == Tool::Layout {
+                            self.load_editor(target, None, true);
+                        } else {
+                            self.launch(target);
+                        }
                     }
                 }
             }
+            Command::JumpLayout(issue) => self.open_editor(Tool::Layout, Some(issue)),
             Command::Trace(id) => self.open_editor(Tool::Db, Some(id)),
             Command::VerifyOutput(db) => {
-                if let Some(source) = self.tasks.output_project(&db) {
-                    let p = catalog::output(db, None, Some(source));
-                    if p.gds.is_none() {
-                        self.message = "本轮产物缺少 GDS，不能沿用之前的验证结果。".into();
-                    } else if self.select(p) {
-                        self.launch(Tool::Verify);
-                    }
+                let source = self.tasks.output_project(&db);
+                let p = catalog::output(db, None, source);
+                if p.gds.is_none() {
+                    self.message = "本轮产物缺少 GDS，不能沿用之前的验证结果。".into();
+                } else if self.select(p) {
+                    self.launch(Tool::Verify);
                 }
             }
             Command::Output(db, gds) => {
@@ -492,9 +599,14 @@ impl Studio {
         match t {
             Tool::Agent => {
                 self.agent = true;
+                self.chat.center = true;
+                self.chat.focus = true;
                 self.screen = Screen::Flow;
             }
-            Tool::Flow => self.screen = Screen::Flow,
+            Tool::Flow => {
+                self.chat.center = false;
+                self.screen = Screen::Flow
+            }
             Tool::Verify => self.screen = Screen::Verify,
             Tool::Closure => self.screen = Screen::Closure,
             Tool::Module(m) => {
@@ -517,24 +629,40 @@ impl Studio {
     }
 
     fn open_editor(&mut self, target: Tool, object: Option<String>) {
+        self.load_editor(target, object, false);
+    }
+    fn load_editor(&mut self, target: Tool, object: Option<String>, reopen: bool) {
         if !self.ready() {
             return;
         }
-        if !self.is_current() {
+        if reopen || !self.is_current() {
+            if matches!(target, Tool::Layout)
+                && object.is_some()
+                && (self.app.start.is_some()
+                    || self.app.placement.is_some()
+                    || self.app.layer_popup)
+            {
+                self.message = "另一份画布有未完成的操作，请先返回版图处理。".into();
+                return;
+            }
             if !self.app.can_discard() {
                 return;
             }
-            if let Some(path) = self.active.as_ref().and_then(|p| p.gds.clone()) {
-                let expected = self.active.as_ref().and_then(|p| p.gds_sha256.clone());
+            if let Some(owner) = &self.active
+                && let Some(path) = owner.gds.clone()
+            {
+                let expected = owner.gds_sha256.clone();
                 let (tx, rx) = mpsc::channel();
                 let src = path.clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(prepare(&src, expected.as_deref()));
                 });
                 self.loading = Some(Loading {
+                    owner: owner.clone(),
                     path,
                     target,
                     object,
+                    chat: None,
                     rx,
                 });
                 return;
@@ -594,6 +722,10 @@ impl Studio {
         app.assistant.open = false;
         app.review.open = false;
         match target {
+            Tool::Layout if object.is_some() => {
+                let target = app.logic_probe(object.as_deref().unwrap_or_default());
+                app.show_probe(target);
+            }
             Tool::Assistant => app.assistant.open = true,
             Tool::Pdk | Tool::Verify => app.pdk.open = true,
             Tool::Review => app.review.open = true,
@@ -619,7 +751,20 @@ impl Studio {
         }
     }
     fn poll_load(&mut self, ctx: &Context) {
+        self.guard_chat_editor();
         let Some(job) = &self.loading else { return };
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|p| same_project(&job.owner, p))
+            || self.app.manual_document_change
+            || (job.chat.is_some() && self.app.dirty)
+        {
+            self.loading = None;
+            self.message = "工程或画布已更改，已取消原版图请求。".into();
+            ctx.request_repaint();
+            return;
+        }
         let result = match job.rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => {
@@ -633,8 +778,22 @@ impl Studio {
             Ok(data) => {
                 self.replace(Some((job.path, data)));
                 self.activate(job.target, job.object);
+                if job.chat.is_some() {
+                    self.bind_chat_probe();
+                }
             }
-            Err(e) => self.message = e,
+            Err(e) => {
+                if self.app.source_path.as_ref() == Some(&job.path)
+                    && let Some(previous) = &mut self.editor_owner
+                {
+                    // Keep the old document reachable via Back to canvas, but
+                    // do not reuse it as a fresh open of an unpinned filename.
+                    previous.gds_sha256.clone_from(&self.app.source_sha256);
+                    self.message = format!("重新载入失败，仍保留先前画布。{e}");
+                } else {
+                    self.message = e;
+                }
+            }
         }
         ctx.request_repaint();
     }
@@ -655,9 +814,10 @@ fn prepare(path: &Path, expected: Option<&str>) -> Result<Prepared, String> {
 }
 
 impl eframe::App for Studio {
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.tasks.poll(ctx);
         self.closure.poll(ctx);
+        self.resolve_eco_preview();
         if let Some(tool) = self.first.take() {
             self.launch(tool);
         }
@@ -667,7 +827,7 @@ impl eframe::App for Studio {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.message = "正在生成或复查候选，任务完成后可以退出。".into();
             } else if self.tasks.busy() {
-                self.tasks.pause();
+                self.tasks.stop();
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.message = "已请求暂停。当前阶段结束后可以退出。".into();
             } else if self.workspace.saving()
@@ -687,26 +847,15 @@ impl eframe::App for Studio {
             }
         }
         if self.screen == Screen::Editor {
-            let before = self.app.source_path.clone();
-            self.app.update(ctx, frame);
-            if before != self.app.source_path {
-                self.history_loaded = false;
-                self.active = self.app.source_path.as_ref().map(|p| {
-                    self.catalog
-                        .items
-                        .iter()
-                        .find(|v| {
-                            v.gds.as_ref() == Some(p)
-                                && (v.gds_sha256.is_none()
-                                    || v.gds_sha256 == self.app.source_sha256)
-                        })
-                        .cloned()
-                        .unwrap_or_else(|| catalog::local(p))
-                });
-                if let Some(item) = &self.active {
-                    let _ = self.catalog.touch(item);
-                }
-                self.editor_owner = self.active.clone();
+            self.editor_panels(ctx);
+            self.app.editor_body(ctx);
+            self.loading_dialog(ctx);
+            if ctx
+                .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("sf.theme.toggle")))
+                .unwrap_or(false)
+                && let Err(e) = self.appearance.toggle(ctx)
+            {
+                self.app.error = Some(format!("主题偏好未保存 · {e}"));
             }
             if std::mem::take(&mut self.app.go_home) {
                 self.app.digital.open = false;
@@ -714,6 +863,7 @@ impl eframe::App for Studio {
                 self.screen = Screen::Home;
                 ctx.request_repaint();
             }
+            self.chat_tick(ctx);
             return;
         }
         self.app.digital.tick(ctx);

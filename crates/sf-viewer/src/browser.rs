@@ -1,6 +1,5 @@
 //! Cached master lists. Only visible rows are submitted to egui.
 use super::*;
-use egui::RichText;
 
 #[derive(Default)]
 pub(super) struct Browser {
@@ -9,9 +8,22 @@ pub(super) struct Browser {
     entries: Vec<(CellId, String, String)>,
     filter: String,
     rows: Vec<usize>,
+    reset_scroll: bool,
 }
 
 impl Browser {
+    pub(super) fn find_cells(&mut self, doc: &Document, cell: &CellId, query: &str) -> usize {
+        self.filter = query.to_owned();
+        self.reset_scroll = true;
+        if self.children || self.root.is_none() {
+            self.children = false;
+            self.populate(doc, cell);
+        } else {
+            self.filter_rows();
+        }
+        self.rows.len()
+    }
+
     fn populate(&mut self, doc: &Document, cell: &CellId) {
         self.entries.clear();
         self.root = Some(cell.clone());
@@ -57,9 +69,13 @@ impl Browser {
     ) -> Option<CellId> {
         let previous = self.children;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.children, false, "All cells");
-            ui.selectable_value(&mut self.children, true, "Children")
-                .on_hover_text("Direct master cells and placement counts, including arrays");
+            crate::theme::section(ui, "单元层次");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.selectable_value(&mut self.children, true, "子级")
+                    .on_hover_text("直接引用的子单元，计数包含阵列实例");
+                ui.selectable_value(&mut self.children, false, "全部")
+                    .on_hover_text("所有单元，顶层单元置顶");
+            });
         });
         if previous != self.children {
             self.filter.clear();
@@ -71,7 +87,7 @@ impl Browser {
         let filtered = ui
             .add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter cells")
+                    .hint_text("按单元名称筛选")
                     .desired_width(f32::INFINITY),
             )
             .changed();
@@ -85,28 +101,22 @@ impl Browser {
                 self.children,
                 if self.children { &cell.0 } else { "" },
             ))
-            .max_height(150.);
-        if filtered {
+            .min_scrolled_height(0.)
+            .auto_shrink([false, false]);
+        if filtered || std::mem::take(&mut self.reset_scroll) {
             area = area.vertical_scroll_offset(0.);
         }
         if self.rows.is_empty() {
             ui.weak(if self.entries.is_empty() {
-                "Leaf cell"
+                "当前单元没有子级"
             } else {
-                "No matches"
+                "没有匹配的单元"
             });
         }
-        area.show_rows(ui, 21., self.rows.len(), |ui, range| {
+        area.show_rows(ui, 22., self.rows.len(), |ui, range| {
             for i in range {
                 let (id, text, _) = &self.entries[self.rows[i]];
-                let response = ui.add_sized(
-                    [ui.available_width(), 21.],
-                    egui::Button::new(RichText::new(text).monospace())
-                        .selected(id == cell)
-                        .truncate()
-                        .frame(false),
-                );
-                if response.on_hover_text(text).clicked() {
+                if crate::panels::list_row(ui, text, id == cell).clicked() {
                     pick = Some(id.clone());
                 }
             }

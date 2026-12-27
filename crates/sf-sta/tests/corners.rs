@@ -151,3 +151,208 @@ fn one_out_of_range_corner_blocks_aggregate_pass() {
             .any(|i| i["axis"] == "load_ff" && i["side"] == "above" && i["id"] == "pin:ff/Q")
     );
 }
+#[test]
+fn hold_eco_reports_all_slacks_without_changing_sdc_or_sta() {
+    let (d, mut b, m) = fixture();
+    let a = analyze_corners(&d, &b, &bytes(&m), SDC).unwrap();
+    let mut x = sf_sta::analyze_for_hold_eco(&d, &b, &bytes(&m), SDC, None).unwrap();
+    for c in x["corners"].as_array_mut().unwrap() {
+        let detail = c["hold"]
+            .as_object_mut()
+            .unwrap()
+            .remove("endpoint_slacks")
+            .unwrap();
+        assert_eq!(detail.as_array().unwrap().len(), 2);
+        let ff = &detail[0];
+        assert_eq!(ff["id"], "pin:ff/D");
+        assert_eq!(ff["net"], "d");
+        assert_eq!(ff["driver"], "pin:inv/Y");
+        close(
+            &ff["slack_ps"],
+            c["hold"]["wns_ns"].as_f64().unwrap() * 1000.,
+        );
+    }
+    x["hold"].as_object_mut().unwrap().remove("endpoint_slacks");
+    assert_eq!(a, x);
+    assert!(
+        sf_sta::analyze_for_hold_eco(&d, &b, &bytes(&m), SDC, Some(Default::default())).is_err()
+    );
+    let trunk = b["wires"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|w| w["kind"] == "trunk" && w["net"] == "d")
+        .unwrap();
+    trunk["rect"][2] = 2200.into();
+    let e = analyze_corners(&d, &b, &bytes(&m), SDC).unwrap();
+    close(
+        &e["parasitics"]["total_cap_ff"],
+        a["parasitics"]["total_cap_ff"].as_f64().unwrap() + 2.,
+    );
+    assert_ne!(e["spef"], a["spef"]);
+}
+
+fn fill_caps(b: &Value) -> sf_sta::WireCaps {
+    b["wires"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] != "via")
+        .map(|w| {
+            let key = (
+                w["net"].as_str().unwrap().to_string(),
+                w["kind"].as_str().unwrap().to_string(),
+                serde_json::from_value(w["layer"].clone()).unwrap(),
+                serde_json::from_value(w["rect"].clone()).unwrap(),
+            );
+            (key, 0.01)
+        })
+        .collect()
+}
+
+const GOAL: sf_sta::mcmm::Targets = sf_sta::mcmm::Targets {
+    hold_ps: 0.,
+    setup_ns: 0.,
+};
+
+#[test]
+fn mcmm_clock_stress_preserves_functional_analysis_and_all_corners() {
+    let (d, b, m) = fixture();
+    let fill = fill_caps(&b);
+    let expected = sf_sta::analyze_after_fill(&d, &b, &bytes(&m), SDC, fill.clone()).unwrap();
+    let (actual, matrix) =
+        sf_sta::mcmm::analyze_after_fill(&d, &b, &bytes(&m), SDC, fill, GOAL).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        matrix["functional"]["sdc_sha256"],
+        sf_core::sha256::digest(SDC.as_bytes())
+    );
+    assert_eq!(matrix["scenario_count"], 4);
+    assert_eq!(matrix["distinct_rc_networks"], 1);
+    assert_eq!(matrix["release_allowed"], false);
+    assert_eq!(matrix["target_met"], false);
+    assert_eq!(matrix["status"], "INCONCLUSIVE"); // synthetic NLDM
+    assert!(
+        matrix["review_reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("SYNTHETIC_LIBRARY"))
+    );
+    assert_eq!(matrix["worst_hold"]["mode"], "functional");
+    assert_eq!(matrix["worst_setup"]["mode"], "stress");
+    close(&matrix["stress"]["period_ns"], 1.95);
+    let rows = matrix["scenarios"].as_array().unwrap();
+    for (a, b) in rows[..2].iter().zip(&rows[2..]) {
+        assert_eq!(a["corner"], b["corner"]);
+        assert_eq!(a["hold_ps"], b["hold_ps"]);
+        assert_eq!(a["spef_sha256"], b["spef_sha256"]);
+        close(&b["setup_ns"], a["setup_ns"].as_f64().unwrap() - 0.05);
+    }
+}
+
+#[test]
+fn mcmm_rejects_missing_corners_repeated_modes_and_bad_limits() {
+    let (d, b, mut m) = fixture();
+    let fill = fill_caps(&b);
+    let bad = sf_sta::mcmm::Targets {
+        hold_ps: f64::NAN,
+        ..GOAL
+    };
+    assert!(sf_sta::mcmm::analyze_after_fill(&d, &b, &bytes(&m), SDC, fill.clone(), bad).is_err());
+    assert!(sf_sta::mcmm::paired_after_fill(&d, &b, &bytes(&m), [SDC, SDC], &fill, GOAL).is_err());
+    let equivalent = SDC.replace("2.000 ", "2.000000    ");
+    assert_ne!(equivalent, SDC);
+    assert!(
+        sf_sta::mcmm::paired_after_fill(&d, &b, &bytes(&m), [SDC, &equivalent], &fill, GOAL)
+            .is_err()
+    );
+    m["corners"].as_array_mut().unwrap().pop();
+    assert!(sf_sta::mcmm::analyze_after_fill(&d, &b, &bytes(&m), SDC, fill, GOAL).is_err());
+}
+
+#[test]
+fn mcmm_recalculates_explicit_mode_and_rejects_electrical_overflow() {
+    let (d, b, m) = fixture();
+    let fill = fill_caps(&b);
+    let hold = SDC.replace("-hold 0.010", "-hold 0.030");
+    let (_, r) =
+        sf_sta::mcmm::paired_after_fill(&d, &b, &bytes(&m), [SDC, &hold], &fill, GOAL).unwrap();
+    assert_eq!(r["generated_stress"], false);
+    assert_eq!(r["worst_hold"]["mode"], "alternate");
+    close(
+        &r["hold_ps"],
+        r["functional"]["hold_ps"].as_f64().unwrap() - 20.,
+    );
+    let heavy = SDC.replace("0.002", "2.000");
+    let (_, r) =
+        sf_sta::mcmm::paired_after_fill(&d, &b, &bytes(&m), [SDC, &heavy], &fill, GOAL).unwrap();
+    assert_eq!(r["target_met"], false);
+    assert_eq!(r["alternate"]["status"], "INCONCLUSIVE");
+    assert!(r["limits"]["clamped_lookups"].as_u64().unwrap() > 0);
+    assert!(
+        r["review_reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ELECTRICAL_OR_TABLE_LIMIT"))
+    );
+}
+
+#[test]
+fn mcmm_spef_replay_is_never_an_external_qualification() {
+    let (d, b, m) = fixture();
+    let t = analyze_corners(&d, &b, &bytes(&m), SDC).unwrap();
+    let content = t["spef"].as_str().unwrap().as_bytes();
+    let mut inputs: std::collections::BTreeMap<String, Vec<u8>> = t["corners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["corner"].as_str().unwrap().to_owned(), content.to_vec()))
+        .collect();
+    let (functional, r) =
+        sf_sta::mcmm::analyze_spef(&d, &b, &bytes(&m), SDC, &inputs, GOAL).unwrap();
+    assert_eq!(
+        functional,
+        sf_sta::analyze_spef(&d, &b, &bytes(&m), SDC, &inputs).unwrap()
+    );
+    assert_eq!(r["target_met"], false);
+    assert_eq!(r["status"], "INCONCLUSIVE");
+    for reason in ["INTERNAL_SPEF_REPLAY", "REUSED_RC_NETWORK"] {
+        assert!(
+            r["review_reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(reason))
+        );
+    }
+    inputs.pop_first();
+    assert!(sf_sta::mcmm::analyze_spef(&d, &b, &bytes(&m), SDC, &inputs, GOAL).is_err());
+}
+
+#[test]
+fn mcmm_deficit_counts_use_unrounded_slack_and_include_stress() {
+    let (d, b, m) = fixture();
+    let fill = fill_caps(&b);
+    let base = sf_sta::analyze_after_fill(&d, &b, &bytes(&m), SDC, fill.clone()).unwrap();
+    let exact = sf_sta::mcmm::Targets {
+        hold_ps: base["hold"]["wns_ns"].as_f64().unwrap() * 1000.,
+        setup_ns: base["setup"]["wns_ns"].as_f64().unwrap(),
+    };
+    let (_, r) =
+        sf_sta::mcmm::analyze_after_fill(&d, &b, &bytes(&m), SDC, fill.clone(), exact).unwrap();
+    let rows = r["scenarios"].as_array().unwrap();
+    assert!(rows.iter().all(|s| s["hold_below_target"] == 0));
+    assert!(rows[..2].iter().all(|s| s["setup_below_target"] == 0));
+    assert!(rows[2..].iter().any(|s| s["setup_below_target"] != 0));
+    let higher = sf_sta::mcmm::Targets {
+        hold_ps: exact.hold_ps + 1e-8,
+        ..exact
+    };
+    let (_, r) = sf_sta::mcmm::analyze_after_fill(&d, &b, &bytes(&m), SDC, fill, higher).unwrap();
+    assert!(
+        r["scenarios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["hold_below_target"] != 0)
+    );
+}

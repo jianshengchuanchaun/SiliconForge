@@ -189,6 +189,9 @@ impl Panel {
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    pub(super) fn project(&self) -> Option<&Path> {
+        (!self.project.as_os_str().is_empty()).then_some(&self.project)
+    }
     pub(super) fn select(&mut self, path: PathBuf) {
         self.parent = path.parent().unwrap_or(Path::new("")).into();
         self.project = path;
@@ -233,31 +236,43 @@ impl Panel {
         });
     }
     pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<super::View> {
-        ui.colored_label(
-            crate::theme::color(ui, ACCENT),
-            "RTL flow   /   Verilog → mapped gates → physical GDS",
-        );
-        ui.small("Synchronous counters and combinational logic   ·   Optional Liberty + SDC timing estimate");
-        ui.add_enabled_ui(!self.busy(),|ui|{
-            ui.horizontal_wrapped(|ui|{
-                if ui.button("Project…").clicked()&&let Some(f)=rfd::FileDialog::new().add_filter("RTL project",&["json"]).pick_file(){
-                    self.select(f);self.adapter=None;
+        crate::theme::section(ui, "RTL 流程   /   Verilog → 门级映射 → GDS");
+        ui.small("支持同步计数器和组合逻辑，可选用 Liberty 与 SDC 估算时序。");
+        ui.add_enabled_ui(!self.busy(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("打开工程…").clicked()
+                    && let Some(f) = rfd::FileDialog::new()
+                        .add_filter("RTL 工程", &["json"])
+                        .pick_file()
+                {
+                    self.select(f);
+                    self.adapter = None;
                 }
-                if ui.button("Output folder…").clicked()&&let Some(p)=rfd::FileDialog::new().pick_folder(){self.parent=p;}
-                if ui.button("Open history…").clicked()&&let Some(p)=rfd::FileDialog::new().add_filter("history.json",&["json"]).pick_file(){self.open(&p)}
+                if ui.button("输出目录…").clicked()
+                    && let Some(p) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.parent = p;
+                }
+                if ui.button("打开历史记录…").clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .add_filter("history.json", &["json"])
+                        .pick_file()
+                {
+                    self.open(&p)
+                }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.small("Examples");
+                ui.small("示例");
                 let examples = super::example_project();
                 let root = examples.as_ref().ok().and_then(|p| p.parent()?.parent());
                 for (title, relative) in [
-                    ("8-bit counter", "counter/project.json"),
-                    ("32-bit counter", "rtl/counter32/project.json"),
-                    ("8-bit ALU", "rtl/alu8/project.json"),
-                    ("32-bit ALU", "rtl/alu32/project.json"),
-                    ("Pipelined ALU", "rtl/pipe32/project.json"),
-                    ("Register file", "rtl/regfile/project.json"),
-                    ("Sync FIFO", "rtl/fifo/project.json"),
+                    ("8 位计数器", "counter/project.json"),
+                    ("32 位计数器", "rtl/counter32/project.json"),
+                    ("8 位 ALU", "rtl/alu8/project.json"),
+                    ("32 位 ALU", "rtl/alu32/project.json"),
+                    ("流水线 ALU", "rtl/pipe32/project.json"),
+                    ("寄存器组", "rtl/regfile/project.json"),
+                    ("同步 FIFO", "rtl/fifo/project.json"),
                 ] {
                     let file = root.map(|r| r.join(relative)).filter(|p| p.is_file());
                     if file.is_none() && relative != "counter/project.json" {
@@ -273,21 +288,50 @@ impl Panel {
                     }
                 }
             });
-            if !self.project.as_os_str().is_empty(){
-                ui.small(format!("Project   {}",self.project.display()));
-                ui.small(format!("Output   {}",self.parent.display()));
+            if !self.project.as_os_str().is_empty() {
+                ui.small(format!("工程   {}", self.project.display()));
+            } else {
+                ui.small("请选择 RTL 工程或载入示例。");
             }
-            if ui.add_enabled(self.project.is_file()&&self.parent.is_dir(),egui::Button::new("Compile RTL & write GDS")).clicked(){self.start(false)}
-            if let Some((plan,adapter,_))=&self.adapter{
-                ui.small(format!("Trusted adapter   {}   ·   {}",adapter.display(),plan.display()));
-                ui.small("Runs a local adapter and may send process and design inputs to its configured EDA host.");
-                if ui.add_enabled(self.parent.is_dir(),egui::Button::new("Run agent   ·   Compile, fill & verify")).clicked(){self.start(true)}
+            if self.parent.as_os_str().is_empty() {
+                ui.small("尚未选择输出目录。");
+            } else {
+                ui.small(format!("输出   {}", self.parent.display()));
+            }
+            if ui
+                .add_enabled(
+                    self.project.is_file() && self.parent.is_dir(),
+                    crate::theme::primary(ui, "编译 RTL 并导出 GDS"),
+                )
+                .clicked()
+            {
+                self.start(false)
+            }
+            if let Some((plan, adapter, _)) = &self.adapter {
+                ui.small(format!(
+                    "可信适配器   {}   ·   {}",
+                    adapter.display(),
+                    plan.display()
+                ));
+                ui.colored_label(
+                    crate::theme::palette(ui).warn,
+                    "本地适配器可能将工艺与设计文件发送至已配置的 EDA 主机。",
+                );
+                if ui
+                    .add_enabled(
+                        self.parent.is_dir(),
+                        egui::Button::new("运行 Agent   ·   编译、填充与验证"),
+                    )
+                    .clicked()
+                {
+                    self.start(true)
+                }
             }
         });
         if let Some((start, _)) = &self.pending {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!("Working   ·   {} s", start.elapsed().as_secs()));
+                ui.label(format!("运行中   ·   {} s", start.elapsed().as_secs()));
             });
         }
         if !self.error.is_empty() {
@@ -301,57 +345,54 @@ impl Panel {
         let f = &last["functional"];
         let checked = match f["method"].as_str() {
             Some("exhaustive_mapped_combinational") => {
-                format!("{} input combinations", f["transitions"])
+                format!("{} 组输入组合", f["transitions"])
             }
             Some("symbolic_counter_and_directed_transitions") => {
-                format!("Symbolic check + {} test vectors", f["transitions"])
+                format!("符号检查与 {} 组测试向量", f["transitions"])
             }
-            _ => format!("{} transitions checked", f["transitions"]),
+            _ => format!("已检查 {} 次状态转换", f["transitions"]),
         };
         ui.strong(format!(
-            "{checked}   ·   {} gates   ·   {} taps",
+            "{checked}   ·   {} 个逻辑门   ·   {} 个 Tap 单元",
             last["counts"]["active"], last["counts"]["tap"]
         ));
         let timed = !last["timing"].is_null();
         if timed {
             ui.small(format!(
-                "Pre-fill STA estimate   ·   {} ns clock   ·   Setup / hold WNS in ns",
+                "填充前 STA 估算   ·   时钟周期 {} ns   ·   建立与保持 WNS 单位为 ns",
                 last["timing"]["period_ns"]
             ));
         }
         if self.history[0].selected.report.is_some() {
             ui.small(format!(
-                "{} DRC rules   ·   {} ERC rules   ·   Diagnostic scope only",
+                "{} 条 DRC 规则   ·   {} 条 ERC 规则   ·   仅供诊断",
                 last["drc_checks"], last["erc_checks"]
             ));
         } else {
-            ui.colored_label(
-                crate::theme::color(ui, MUTED),
-                "Physical verification has not run.",
-            );
+            ui.colored_label(crate::theme::color(ui, MUTED), "尚未运行物理验证。");
         }
         let mut selected = None;
         egui::Grid::new("counter-results")
             .spacing([9., 8.])
             .show(ui, |ui| {
-                ui.strong("Trial");
+                ui.strong("轮次");
                 if timed {
                     ui.strong("STA");
-                    ui.strong("Setup / hold");
+                    ui.strong("建立 / 保持");
                 }
-                for h in ["DRC", "LVS", "ERC", "Layout"] {
+                for h in ["DRC", "LVS", "ERC", "版图"] {
                     ui.strong(h);
                 }
                 if self.history.iter().any(|t| t.database.is_some()) {
-                    ui.strong("Trace");
+                    ui.strong("追踪");
                 }
                 ui.end_row();
                 for t in &self.history {
                     ui.label(&t.action)
                         .on_hover_text(if t.data["accepted"] == false {
-                            "Rejected trial"
+                            "未采纳的轮次"
                         } else {
-                            "Recorded trial"
+                            "已记录的轮次"
                         });
                     if timed {
                         let timing = &t.data["timing"];
@@ -389,9 +430,9 @@ impl Panel {
                     let f = &t.selected;
                     if ui
                         .small_button(if f.report.is_some() {
-                            "Review"
+                            "复核"
                         } else {
-                            "View GDS"
+                            "查看 GDS"
                         })
                         .clicked()
                     {
@@ -406,7 +447,7 @@ impl Panel {
                         }
                     }
                     if let Some(db) = &t.database
-                        && ui.small_button("Design DB").clicked()
+                        && ui.small_button("设计数据库").clicked()
                     {
                         selected = Some(super::View::Database(db.clone()));
                     }
@@ -416,7 +457,7 @@ impl Panel {
         ui.small(self.history.last()?.selected.layout.display().to_string());
         ui.colored_label(
             crate::theme::color(ui, MUTED),
-            "Open Review to check the original files. Human approval pending.",
+            "请打开人工复核查看原始文件，等待人工批准。",
         );
         selected
     }

@@ -183,7 +183,7 @@ impl Locator {
             ui.colored_label(crate::theme::color(ui, Color32::LIGHT_RED), &self.error);
         }
     }
-    fn tick(&mut self, ctx: &egui::Context) {
+    pub(super) fn tick(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.task {
             match rx.try_recv() {
                 Ok(Ok(db)) => {
@@ -470,7 +470,7 @@ impl App {
         if self.review.locator.open {
             egui::SidePanel::right("DRC locations")
                 .default_width(310.)
-                .width_range(265.0..=520.0)
+                .width_range(265.0..=(ctx.available_rect().width() - 300.).clamp(265., 520.))
                 .show(ctx, |ui| self.review.locator.panel(ui));
         }
     }

@@ -5,6 +5,7 @@ mod browser;
 mod canvas;
 mod digital;
 mod large;
+mod layout_chat;
 mod locator;
 mod markers;
 mod panels;
@@ -29,7 +30,7 @@ use std::{
 };
 
 const DEMO: &[u8] = include_bytes!("../../../examples/array-core.gds");
-const ACCENT: Color32 = Color32::from_rgb(71, 217, 187);
+const ACCENT: Color32 = Color32::from_gray(242);
 const MUTED: Color32 = Color32::from_rgb(147, 164, 184);
 const BG: Color32 = Color32::from_rgb(24, 30, 41);
 const CANVAS: Color32 = Color32::from_rgb(11, 16, 24);
@@ -63,6 +64,8 @@ struct App {
     placement: Option<placement::Preview>,
     large: large::Cache,
     source_path: Option<PathBuf>,
+    // The toolbar can replace a canvas without changing its path (including None).
+    manual_document_change: bool,
     pdk: pdk::Panel,
     history: Vec<(CellId, Camera, bool)>,
     editor: Editor,
@@ -141,6 +144,7 @@ impl App {
             editor,
             large,
             source_path: None,
+            manual_document_change: false,
             pdk: Default::default(),
             history: vec![],
             cell,
@@ -169,6 +173,7 @@ impl App {
         }
     }
     fn replace_doc(&mut self, mut next: Self) {
+        next.manual_document_change = true;
         next.assistant = self.assistant.fresh();
         next.pdk = std::mem::take(&mut self.pdk);
         next.digital = std::mem::take(&mut self.digital);
@@ -247,6 +252,7 @@ impl App {
                     self.review = Default::default();
                     self.saved = self.editor.document().encode();
                     self.source_path = Some(path.clone());
+                    self.manual_document_change = true;
                     self.source_sha256 = Some(sha256::digest(&self.saved));
                     self.name = path
                         .file_name()
@@ -404,16 +410,16 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+impl App {
+    fn editor_header(&mut self, ctx: &Context) {
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
         {
             self.load(path);
         }
         self.shortcuts(ctx);
         self.panels(ctx);
-        self.marker_panel(ctx);
-        self.assistant.show(ctx, self.editor.document(), &self.cell);
+    }
+    fn editor_body(&mut self, ctx: &Context) {
         self.canvas(ctx);
         self.review_window(ctx);
         self.pdk_window(ctx);
@@ -449,25 +455,6 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             assistant::fonts(&cc.egui_ctx);
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
-            let mut style = (*cc.egui_ctx.style()).clone();
-            style.visuals = egui::Visuals::dark();
-            style.visuals.panel_fill = BG;
-            style.visuals.window_fill = BG;
-            style.visuals.extreme_bg_color = CANVAS;
-            style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(207, 218, 230);
-            style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 52, 68);
-            style.visuals.selection.bg_fill = Color32::from_rgb(31, 84, 84);
-            style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
-            style.spacing.button_padding = egui::vec2(10., 6.);
-            style.spacing.item_spacing = egui::vec2(6., 6.);
-            style
-                .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
-            cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
             let (launch, legacy) = studio::Launch::parse(std::env::args_os().skip(1));
             let mut app = if launch.direct {
                 App::demo()

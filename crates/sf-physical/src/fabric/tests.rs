@@ -11,7 +11,11 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = env::temp_dir().join(format!("sf-fabric-{}-{tag}", std::process::id()));
+        // Windows wall-clock timestamps may be identical across parallel tests.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("sf-fabric-{}-{tag}-{seq}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -963,4 +967,62 @@ fn short_data_paths_can_exchange_legal_slots_and_recover_exactly() {
         break;
     }
     assert!(found);
+}
+#[test]
+fn hold_wire_extends_data_trunk_without_moving_cells_or_taps() {
+    let (c, mut t) = panel_fixture();
+    t.panel_rows = Some(t.rows);
+    t.panel_heights.clear();
+    t.drive_outputs =
+        serde_json::from_value(json!({"DFF":"Q","AND2":"Y","XOR2":"Y","INV":"Y"})).unwrap();
+    let net = c
+        .instances
+        .iter()
+        .filter(|g| g.kind == "AND2" || g.kind == "XOR2")
+        .map(|g| &g.pins["Y"])
+        .find(|n| !c.ports.contains(*n))
+        .unwrap();
+    let run = |tech: &Tech| -> Result<Layout> {
+        tech.validate(&c)?;
+        let mut l = Layout::default();
+        l.place(tech, &c)?;
+        l.global_route.as_ref().unwrap().check(tech, &c, &l)?;
+        let (lo, hi) = l.route(tech, &c)?;
+        l.power(tech, lo, hi)?;
+        l.finish_route(tech, l.global_route.as_ref().unwrap().die(tech))?;
+        Ok(l)
+    };
+    let original = run(&t).unwrap();
+    let trunk = |l: &Layout| {
+        l.wires
+            .iter()
+            .find(|w| w.net == *net && w.kind == "trunk")
+            .unwrap()
+            .rect
+    };
+    let before = trunk(&original);
+    for delta in [t.grid * 100, -t.grid * 100] {
+        t.hold_wire_dbu.insert(net.clone(), delta);
+        let mut eco = run(&t).unwrap();
+        let after = trunk(&eco);
+        assert!(after[0] <= before[0] && after[2] >= before[2]);
+        assert_eq!(after[2] - after[0], before[2] - before[0] + delta.abs());
+        assert_eq!(json!(eco.instances), json!(original.instances));
+        assert_eq!(json!(eco.pin_access), json!(original.pin_access));
+        eco.check_hold_wires(&t).unwrap();
+        let w = eco
+            .wires
+            .iter_mut()
+            .find(|w| w.net == *net && w.kind == "trunk")
+            .unwrap();
+        w.rect[2] -= t.grid;
+        assert!(eco.check_hold_wires(&t).is_err());
+    }
+    for delta in [0, 1, i64::MIN, t.right()] {
+        t.hold_wire_dbu.insert(net.clone(), delta);
+        assert!(run(&t).is_err());
+    }
+    t.hold_wire_dbu.clear();
+    t.hold_wire_dbu.insert("missing".into(), t.grid);
+    assert!(run(&t).is_err());
 }

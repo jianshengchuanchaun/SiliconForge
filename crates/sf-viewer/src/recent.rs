@@ -19,7 +19,9 @@ pub(crate) struct Project {
     pub(crate) title: String,
     pub(crate) subtitle: String,
     pub(crate) project: Option<PathBuf>,
+    pub(crate) project_sha256: Option<String>,
     pub(crate) db: Option<PathBuf>,
+    pub(crate) snapshot_head: Option<String>,
     pub(crate) gds: Option<PathBuf>,
     pub(crate) gds_sha256: Option<String>,
     pub(crate) history: Option<PathBuf>,
@@ -77,6 +79,14 @@ fn field(row: &Value, key: &str, limit: usize) -> Result<String, String> {
         .ok_or_else(|| format!("工程字段 {key} 无效"))
 }
 
+fn snapshot_digest(snapshot: &Value, key: &str) -> Result<String, String> {
+    let pin = field(snapshot, key, 64)?;
+    if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("工程快照字段 {key} 摘要无效"));
+    }
+    Ok(pin.to_ascii_lowercase())
+}
+
 fn parse(base: &Path, row: &Value) -> Result<Project, String> {
     let fields = row.as_object().ok_or("工程条目必须是对象")?;
     if fields.keys().any(|key| {
@@ -121,16 +131,13 @@ fn parse(base: &Path, row: &Value) -> Result<Project, String> {
         }
         Ok(Some(p))
     };
-    let gds_sha256 = fields
-        .get("snapshot")
-        .map(|v| {
-            let digest = field(v, "gds_sha256", 64)?;
-            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("无效版图摘要".to_owned());
-            }
-            Ok(digest.to_ascii_lowercase())
-        })
-        .transpose()?;
+    let snapshot = fields.get("snapshot");
+    let optional_pin = |key: &str| {
+        snapshot
+            .filter(|v| v.get(key).is_some())
+            .map(|v| snapshot_digest(v, key))
+            .transpose()
+    };
     let mut entry = Project {
         id,
         title: field(row, "title", 256)?,
@@ -140,9 +147,13 @@ fn parse(base: &Path, row: &Value) -> Result<Project, String> {
             field(row, "subtitle", 512)?
         },
         project: path("project")?,
+        project_sha256: optional_pin("project_sha256")?,
         db: path("db")?,
+        snapshot_head: optional_pin("head")?,
         gds: path("gds")?,
-        gds_sha256,
+        gds_sha256: snapshot
+            .map(|v| snapshot_digest(v, "gds_sha256"))
+            .transpose()?,
         history: path("history")?,
         profile: path("profile")?,
         review: path("review")?,
@@ -175,7 +186,7 @@ fn parse(base: &Path, row: &Value) -> Result<Project, String> {
     }
     if !missing.is_empty() {
         entry.subtitle = format!("缺少{} · {}", missing.join("、"), entry.subtitle);
-    } else if let Some(snapshot) = fields.get("snapshot") {
+    } else if let Some(snapshot) = snapshot {
         if let Some((drc, lvs, erc, sta)) = previous_checks(&entry, snapshot) {
             entry.drc = drc;
             entry.lvs = lvs;
@@ -224,18 +235,25 @@ fn previous_checks(p: &Project, snapshot: &Value) -> Option<PreviousChecks> {
             return None;
         }
     }
+    if let Some(project_pin) = p.project_sha256.as_deref() {
+        json(p.project.as_ref()?, Some(project_pin)).ok()?;
+    }
+    if p.snapshot_head.is_some() && p.db.is_none() {
+        return None;
+    }
     let mut sta = None;
     if let Some(db) = &p.db {
-        read(p.project.as_ref()?, "project_sha256")?;
+        let project_pin = p.project_sha256.as_deref()?;
+        let head = p.snapshot_head.as_deref()?;
         let history = read(p.history.as_ref()?, "history_sha256")?;
         let preferred = usize::try_from(history["preferred"].as_u64()?).ok()?;
         let trial = history["steps"].as_array()?.get(preferred)?;
-        let m = read(&db.join("r6/manifest.json"), "head")?;
+        let m = json(&db.join("r6/manifest.json"), Some(head)).ok()?;
         let data = &m["data"];
         if history["schema"] != "siliconforge.counter-history.v1"
             || history["release_allowed"] != false
             || history["waivers_applied"] != 0
-            || trial["database"]["head"] != snapshot["head"]
+            || trial["database"]["head"] != head
             || trial["database"]["revision"] != 6
             || trial["run_id"] != result["run_id"]
             || trial["result_sha256"] != snapshot["review_sha256"]
@@ -244,7 +262,7 @@ fn previous_checks(p: &Project, snapshot: &Value) -> Option<PreviousChecks> {
             || m["schema"] != "siliconforge.revision.v1"
             || m["revision"] != 6
             || m["stage"] != "verify"
-            || data["project_sha256"] != snapshot["project_sha256"]
+            || data["project_sha256"] != project_pin
             || data["checked_sha256"] != pin
             || data["timing"] != trial["timing"]
             || data["verification"]["run_id"] != result["run_id"]
@@ -333,10 +351,51 @@ mod tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            for f in ["projects.json", "layout.gds", "result.json"] {
+            for f in ["projects.json", "layout.gds", "result.json", "project.json"] {
                 let _ = fs::remove_file(self.0.join(f));
             }
             let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn reload_boundary_pins_are_optional_and_normalized_without_badges() {
+        let dir = Fixture::new();
+        let sha = "aB".repeat(32);
+        let head = "Cd".repeat(32);
+        let rows = dir
+            .catalog(json!([
+                {"id":"a","title":"Local","project":"project.json"},
+                {"id":"b","title":"Layout","gds":"layout.gds","snapshot":{"gds_sha256":sha}},
+                {"id":"c","title":"Bound","project":"project.json","db":"db","gds":"layout.gds",
+                 "snapshot":{"gds_sha256":sha,"project_sha256":sha,"head":head}}
+            ]))
+            .unwrap();
+        for row in &rows[..2] {
+            assert!(row.project_sha256.is_none() && row.snapshot_head.is_none());
+        }
+        assert_eq!(rows[2].project_sha256, Some(sha.to_ascii_lowercase()));
+        assert_eq!(rows[2].snapshot_head, Some(head.to_ascii_lowercase()));
+        assert!(rows.iter().all(|r| r.drc.is_none() && r.sta.is_none()));
+    }
+
+    #[test]
+    fn reload_boundary_malformed_pins_never_become_unbound_projects() {
+        let dir = Fixture::new();
+        for key in ["project_sha256", "head", "gds_sha256"] {
+            for bad in [
+                json!(null),
+                json!(123),
+                json!(""),
+                json!("f".repeat(63)),
+                json!("z".repeat(64)),
+                json!("1".repeat(65)),
+            ] {
+                let mut row = json!({"id":"demo","title":"Demo","gds":"layout.gds",
+                    "snapshot":{"gds_sha256":"a".repeat(64)}});
+                row["snapshot"][key] = bad;
+                assert!(dir.catalog(json!([row])).is_err(), "{key}");
+            }
         }
     }
 
@@ -421,6 +480,15 @@ mod tests {
         assert_eq!(project.lvs.as_deref(), Some("NOT_RUN"));
         assert_eq!(project.erc, Some(0));
         assert_eq!(project.sta, None);
+        let mut bound = projects.clone();
+        bound[0]["project"] = json!("project.json");
+        bound[0]["snapshot"]["project_sha256"] = json!(digest(b"{}").to_ascii_uppercase());
+        let source = dir.0.join("project.json");
+        fs::write(&source, "{}").unwrap();
+        assert_eq!(dir.catalog(bound.clone()).unwrap()[0].drc, Some(3));
+        fs::write(&source, "[]").unwrap();
+        let changed = dir.catalog(bound).unwrap().pop().unwrap();
+        assert!(changed.subtitle.contains("待核对") && changed.drc.is_none());
         fs::write(&report, "{}").unwrap();
         let changed = dir.catalog(projects.clone()).unwrap().pop().unwrap();
         assert!(changed.subtitle.contains("待核对") && changed.drc.is_none());

@@ -200,26 +200,20 @@ impl Rows {
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<Open> {
-        ui.colored_label(
-            crate::theme::color(ui, ACCENT),
-            "Standard-cell row   /   Build and verify",
-        );
-        ui.small("Fixed gates  →  row ends and spacers  →  power rails  →  Calibre");
-        ui.small("Well and density markers can trigger two new layouts. Each trial keeps its GDS, reference and reports.");
+        crate::theme::section(ui, "标准单元行   /   生成与验证");
+        ui.small("固定逻辑门  →  端帽与填充单元  →  电源轨  →  Calibre");
+        ui.small("阱和密度报错最多触发两轮版图重建。每轮保留 GDS、参考网表和报告。");
         ui.add_enabled_ui(!self.busy(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Row project…").clicked()
+                if ui.button("打开单元行工程…").clicked()
                     && let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Row project", &["json"])
+                        .add_filter("单元行工程", &["json"])
                         .pick_file()
                 {
                     self.select(p);
                 }
                 if ui
-                    .add_enabled(
-                        self.project.is_file(),
-                        egui::Button::new("Open row results…"),
-                    )
+                    .add_enabled(self.project.is_file(), egui::Button::new("打开验证结果…"))
                     .clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("row-result.json", &["json"])
@@ -228,24 +222,28 @@ impl Rows {
                     self.reopen(&path);
                 }
                 ui.label(if self.project.as_os_str().is_empty() {
-                    "Choose a trusted project".into()
+                    "请选择可信工程".into()
                 } else {
                     self.project.display().to_string()
                 });
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Output folder…").clicked()
+                if ui.button("输出目录…").clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
                 {
                     self.out = p;
                     self.result = None;
                 }
-                ui.small(self.out.display().to_string());
+                ui.small(if self.out.as_os_str().is_empty() {
+                    "未选择".to_owned()
+                } else {
+                    self.out.display().to_string()
+                });
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("EDA host");
+                ui.label("EDA 主机");
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.host).hint_text("Blank for local Calibre"),
+                    egui::TextEdit::singleline(&mut self.host).hint_text("留空使用本机 Calibre"),
                 );
             });
             let host = self.host.trim().to_owned();
@@ -257,12 +255,15 @@ impl Rows {
                 );
             }
             if !host.is_empty() {
-                ui.small("Running sends design, reference and process files to this SSH host.");
+                ui.colored_label(
+                    crate::theme::palette(ui).warn,
+                    "运行将把设计、参考网表和工艺文件发送至此 SSH 主机。",
+                );
             }
             if ui
                 .add_enabled(
                     valid && self.project.is_file() && self.out.is_dir(),
-                    egui::Button::new("Run row agent   ·   DRC / LVS / ERC"),
+                    crate::theme::primary(ui, "运行单元行 Agent   ·   DRC / LVS / ERC"),
                 )
                 .clicked()
             {
@@ -280,7 +281,7 @@ impl Rows {
         if let Some((t, _)) = &self.pending {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!("Running checks   ·   {} s", t.elapsed().as_secs()));
+                ui.label(format!("正在验证   ·   {} s", t.elapsed().as_secs()));
             });
         }
         if !self.error.is_empty() {
@@ -300,18 +301,18 @@ impl Rows {
         if c.data["stack_confirmed"] != true {
             ui.colored_label(
                 crate::theme::color(ui, egui::Color32::LIGHT_YELLOW),
-                "Unconfirmed process stack. Diagnostic run only.",
+                "工艺栈尚未确认，本次运行仅用于诊断。",
             );
         }
         ui.colored_label(
             crate::theme::color(ui, MUTED),
-            "Select a trial to review its layout and reports. Release remains blocked.",
+            "选择轮次查看版图和报告。当前仍禁止发布。",
         );
         let mut open = None;
         egui::Grid::new("row-trials")
             .spacing([14., 8.])
             .show(ui, |ui| {
-                for h in ["Trial", "DRC", "LVS", "ERC", "Layout"] {
+                for h in ["轮次", "DRC", "LVS", "ERC", "版图"] {
                     ui.strong(h);
                 }
                 ui.end_row();
@@ -334,9 +335,9 @@ impl Rows {
                     }
                     if ui
                         .small_button(if step["accepted"] == true {
-                            "Review"
+                            "复核"
                         } else {
-                            "Inspect rejected"
+                            "查看未采纳结果"
                         })
                         .clicked()
                     {

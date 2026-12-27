@@ -38,7 +38,7 @@ fn movable(g: &Gate) -> bool {
 }
 
 pub(super) fn validate(t: &Tech, c: &Circuit) -> Result<()> {
-    if t.hold_min_span_dbu.is_empty() {
+    if t.hold_min_span_dbu.is_empty() && t.hold_wire_dbu.is_empty() {
         return Ok(());
     }
     let mut seen = BTreeSet::new();
@@ -47,7 +47,7 @@ pub(super) fn validate(t: &Tech, c: &Circuit) -> Result<()> {
             .drive_outputs
             .pin_for(&gate.kind)
             .and_then(|pin| gate.pins.get(pin))
-            && t.hold_min_span_dbu.contains_key(net)
+            && (t.hold_min_span_dbu.contains_key(net) || t.hold_wire_dbu.contains_key(net))
             && (!movable(gate) || c.ports.contains(net) || !seen.insert(net))
         {
             return Err(
@@ -55,7 +55,11 @@ pub(super) fn validate(t: &Tech, c: &Circuit) -> Result<()> {
             );
         }
     }
-    if seen.len() != t.hold_min_span_dbu.len() {
+    if t.hold_min_span_dbu
+        .keys()
+        .chain(t.hold_wire_dbu.keys())
+        .any(|net| !seen.contains(net))
+    {
         return Err("Hold net needs a declared combinational driver".into());
     }
     Ok(())

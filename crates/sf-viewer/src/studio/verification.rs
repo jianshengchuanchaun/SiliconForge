@@ -1,5 +1,6 @@
 //! Local verification dashboard. Only an explicit Studio command opens a report.
 use super::*;
+use crate::theme;
 use egui::{Color32, Frame, ScrollArea, Ui};
 pub(super) use records::Postfill;
 use records::{Listing, Record};
@@ -327,15 +328,21 @@ enum Proof {
 }
 
 fn colors(ui: &Ui) -> (Color32, Color32) {
-    if ui.visuals().dark_mode {
-        (
-            Color32::from_rgb(85, 214, 189),
-            Color32::from_rgb(250, 190, 97),
-        )
-    } else {
-        (Color32::from_rgb(0, 107, 91), Color32::from_rgb(145, 76, 6))
+    let p = crate::theme::palette(ui);
+    (p.good, p.warn)
+}
+
+fn state_color(ui: &Ui, state: &str) -> Color32 {
+    let p = crate::theme::palette(ui);
+    match state {
+        "四项通过" | "PASS" => p.good,
+        "运行中" | "进度更新" => p.accent,
+        "有报错" | "回执异常" | "填充后报告异常" | "FAIL" | "FAILED" => p.bad,
+        "未运行" | "未记录" => p.muted,
+        _ => p.warn,
     }
 }
+
 fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut s = String::new();
@@ -371,10 +378,9 @@ fn check(v: &Value) -> String {
     }
 }
 fn panel(ui: &Ui) -> Frame {
-    Frame::group(ui.style())
-        .fill(ui.visuals().faint_bg_color)
-        .inner_margin(12)
-        .corner_radius(8)
+    Frame::NONE
+        .fill(theme::tool_surface(ui))
+        .inner_margin(egui::Margin::symmetric(12, 8))
 }
 
 impl Manager {
@@ -513,11 +519,13 @@ impl Manager {
         let mut refresh = self
             .refreshed
             .is_none_or(|t| !self.paused && t.elapsed() >= Duration::from_secs(15));
-        ui.add_space(8.);
+        ui.add_space(4.);
+        let palette = theme::palette(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.heading("验证管理器");
-            ui.weak("Verification Manager");
+            theme::section(ui, "物理验证与本地分析");
             egui::ComboBox::from_id_salt("verification_project")
+                .width((ui.available_width() - 12.).clamp(125., 300.))
+                .truncate()
                 .selected_text(p.map_or("选择最近工程", |p| p.title.as_str()))
                 .show_ui(ui, |ui| {
                     for (i, q) in items.iter().enumerate() {
@@ -528,9 +536,12 @@ impl Manager {
                             cmd = Some(Command::Recent(i, false));
                         }
                     }
-                });
+                })
+                .response
+                .on_hover_text(p.map_or("选择最近工程", |p| p.title.as_str()));
             if let Some(status) = p.and_then(|project| self.sta_state(project)) {
-                ui.label(format!("当前工程填充后 STA    {status}"));
+                ui.label("填充后 STA");
+                ui.colored_label(state_color(ui, status), status);
             }
         });
         ui.add_space(5.);
@@ -539,7 +550,7 @@ impl Manager {
                 ("加载 PDK / 运行检查", Tool::Pdk),
                 ("打开复核与 DRC 定位", Tool::Review),
                 ("查看 RTL 验证与修复记录", Tool::RtlFlow),
-                ("查看版图", Tool::Layout),
+                ("打开版图编辑器", Tool::Layout),
             ] {
                 if ui.button(label).clicked() {
                     cmd = Some(Command::Launch(tool));
@@ -550,7 +561,13 @@ impl Manager {
         ui.add_space(7.);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("本机任务  {}", self.listing.tasks.len()));
+            theme::section(ui, "本机任务");
+            // Do not present a zero count as evidence while the first scan is pending.
+            if self.refreshed.is_some() && self.message.is_empty() {
+                theme::count_badge(ui, self.listing.tasks.len())
+                    .on_hover_text("最近一次读取的本机任务总数，包含筛选隐藏的记录");
+            }
+            ui.separator();
             let mut picked = None;
             if ui.button("添加目录…").clicked() {
                 picked = rfd::FileDialog::new()
@@ -575,6 +592,7 @@ impl Manager {
             }
             if ui
                 .add_enabled(self.scan.is_none(), egui::Button::new("刷新本机记录"))
+                .on_disabled_hover_text("正在读取本机报告，完成后可再次刷新。")
                 .clicked()
             {
                 refresh = true;
@@ -585,6 +603,7 @@ impl Manager {
             self.paused = !auto;
             if self.scan.is_some() {
                 ui.spinner();
+                ui.colored_label(palette.muted, "正在读取本机报告…");
             } else if let Some(t) = self.refreshed {
                 ui.weak(format!("{} 前读取", interval(t.elapsed().as_secs())));
             }
@@ -622,7 +641,7 @@ impl Manager {
         ui.add_space(6.);
         let width = ui.available_width();
         if width >= 805. {
-            let left = (width * 0.34).clamp(265., 355.);
+            let left = (width * 0.31).clamp(262., 380.);
             // A horizontal row normally offers just a widget's height. Use
             // the remaining clipped viewport for the independent task list.
             let viewport = ui.clip_rect();
@@ -647,19 +666,22 @@ impl Manager {
 
     fn list(&mut self, ui: &mut Ui, p: Option<&Project>, items: &[Project], height: f32) {
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
             for (i, label) in ["全部", "本工程", "待结论", "有报错"].iter().enumerate() {
-                ui.selectable_value(&mut self.filter, i, *label);
+                if theme::tab(ui, self.filter == i, *label).clicked() {
+                    self.filter = i;
+                }
             }
         });
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text("按任务号或顶层名查找")
+                .margin(egui::Margin::symmetric(9, 5))
                 .desired_width(f32::INFINITY),
         );
         let query = self.search.trim().to_lowercase();
         let at = records::now();
         let mut clicked = None;
-        let mut any = false;
         let mut rows: Vec<_> = self.listing.tasks.iter().collect();
         if let Some(p) = p {
             rows.sort_by_key(|r| (!r.matches(p), p.review.as_ref() != Some(&r.path)));
@@ -669,6 +691,8 @@ impl Manager {
             .min_scrolled_height(height.min(175.))
             .max_height(height)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.;
+                let mut any = false;
                 for r in rows {
                     let data = &r.data;
                     if (self.filter == 1 && !p.is_some_and(|p| r.matches(p)))
@@ -703,23 +727,63 @@ impl Manager {
                     }
                     any = true;
                     let selected = self.selected.as_ref() == Some(&r.path);
-                    let label = format!("{title}\n{}", r.id());
-                    let button = egui::Button::new(label)
-                        .selected(selected)
-                        .wrap()
-                        .min_size(egui::vec2(ui.available_width(), 43.));
-                    if ui
-                        .add(button)
-                        .on_hover_text(r.path.display().to_string())
-                        .clicked()
-                    {
-                        clicked = Some(r.path.clone())
+                    let state = r.state(at);
+                    let palette = theme::palette(ui);
+                    let mut line = egui::text::LayoutJob::default();
+                    line.append(
+                        &label,
+                        0.,
+                        egui::TextFormat::simple(
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            palette.text,
+                        ),
+                    );
+                    line.append(
+                        &format!("\n{state}"),
+                        0.,
+                        egui::TextFormat::simple(
+                            egui::TextStyle::Small.resolve(ui.style()),
+                            state_color(ui, state),
+                        ),
+                    );
+                    line.append(
+                        r.id(),
+                        8.,
+                        egui::TextFormat::simple(
+                            egui::TextStyle::Small.resolve(ui.style()),
+                            palette.muted,
+                        ),
+                    );
+                    let row = ui
+                        .with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                            ui.spacing_mut().button_padding = egui::vec2(12., 6.);
+                            ui.visuals_mut().selection.bg_fill = theme::active_fill(ui);
+                            ui.selectable_label(selected, line)
+                                .on_hover_text(format!("{desc}\n{}", r.path.display()))
+                        })
+                        .inner;
+                    if selected {
+                        let mark = row.rect.shrink2(egui::vec2(4., 9.));
+                        ui.painter().vline(
+                            mark.left(),
+                            mark.y_range(),
+                            egui::Stroke::new(2.0_f32, theme::active_ink(ui)),
+                        );
+                    }
+                    if row.clicked() {
+                        clicked = Some(r.path.clone());
                     }
                 }
+                if !any && self.scan.is_none() {
+                    ui.add_space(6.);
+                    let message = if self.filter == 0 && query.is_empty() {
+                        "暂无本机任务。可选择工程或导入运行目录。"
+                    } else {
+                        "没有匹配的任务。请切换筛选项或修改搜索内容。"
+                    };
+                    ui.colored_label(theme::palette(ui).muted, message);
+                }
             });
-        if !any && self.scan.is_none() {
-            ui.weak("没有匹配的任务。可选择工程或导入运行目录。");
-        }
         if let Some(path) = clicked {
             self.choose(Some(path))
         }
@@ -746,15 +810,7 @@ impl Manager {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(r.id());
                 let state = r.state(records::now());
-                let (good, warn) = colors(ui);
-                ui.colored_label(
-                    if matches!(state, "四项通过" | "进度更新" | "运行中") {
-                        good
-                    } else {
-                        warn
-                    },
-                    state,
-                );
+                ui.colored_label(state_color(ui, state), state);
                 if let Some(trial) = r.trial {
                     ui.weak(format!("第 {} 轮", trial.saturating_add(1)));
                 }
@@ -784,8 +840,13 @@ impl Manager {
                     .enumerate()
                     {
                         let col = &mut cols[i];
-                        col.weak(*label);
-                        col.strong(result);
+                        col.colored_label(crate::theme::palette(col).muted, *label);
+                        let state = result.rsplit(" · ").next().unwrap_or(result);
+                        col.label(
+                            egui::RichText::new(result)
+                                .color(state_color(col, state))
+                                .strong(),
+                        );
                     }
                 });
                 ui.add_space(7.);
@@ -796,8 +857,9 @@ impl Manager {
                         if ui
                             .add_enabled(
                                 !matches!(self.proof, Proof::Pending(_)),
-                                egui::Button::new("核验版图与报告"),
+                                crate::theme::primary(ui, "核验版图与报告"),
                             )
+                            .on_disabled_hover_text("正在核验摘要，请等待本次读取完成。")
                             .clicked()
                         {
                             let (path, sha, project) = (r.path.clone(), r.sha.clone(), p.clone());

@@ -4,6 +4,8 @@ use super::{ACCENT, Duration, MUTED, Path, PathBuf, Receiver, TryRecvError, egui
 use crate::{Camera, pdk};
 use egui::{Color32, Rect, RichText, Ui};
 use serde_json::Value;
+mod path_overlay;
+pub(crate) use path_overlay::PathOverlay;
 
 const STEPS: [&str; 6] = ["init", "synth", "place", "route", "stream", "verify"];
 const TIMED: [&str; 7] = ["init", "synth", "place", "route", "stream", "sta", "verify"];
@@ -16,13 +18,13 @@ fn steps(status: &Value) -> &'static [&'static str] {
 }
 fn label(stage: &str) -> &str {
     match stage {
-        "init" => "Inputs",
-        "synth" => "Synthesis",
-        "place" => "Placement",
-        "route" => "Routing",
+        "init" => "输入",
+        "synth" => "综合",
+        "place" => "布局",
+        "route" => "布线",
         "stream" => "GDS",
         "sta" => "STA",
-        "verify" => "Verification",
+        "verify" => "验证",
         _ => stage,
     }
 }
@@ -31,7 +33,7 @@ type Reply = Result<Snapshot, String>;
 
 #[derive(Default)]
 pub(super) struct Panel {
-    root: Option<PathBuf>,
+    pub(super) root: Option<PathBuf>,
     pub(super) binding: Option<Binding>,
     input: String,
     snapshot: Option<Snapshot>,
@@ -228,6 +230,63 @@ fn read(root: &Path, id: Option<&str>, expected: Option<&Value>) -> Reply {
 }
 
 impl Panel {
+    fn chat_snapshot(&self) -> Result<&Snapshot, String> {
+        if self.pending.is_some() {
+            return Err("正在读取修订，请稍后再试。".into());
+        }
+        self.snapshot
+            .as_ref()
+            .ok_or_else(|| "请先打开有效的设计数据库。".into())
+    }
+    pub(super) fn chat_summary(&self) -> Result<String, String> {
+        let snapshot = self.chat_snapshot()?;
+        let s = &snapshot.status;
+        let mut details = vec![format!(
+            "{} · r{} · {}",
+            s["top"].as_str().unwrap_or("输入"),
+            s["revision"],
+            label(s["stage"].as_str().unwrap_or_default())
+        )];
+        let counts = &s["summary"]["counts"];
+        if let (Some(inst), Some(net)) = (counts["inst"].as_u64(), counts["net"].as_u64()) {
+            details.push(format!(
+                "{} 个实例，{} 条网络",
+                crate::studio::count(inst),
+                crate::studio::count(net)
+            ));
+        }
+        if let Some(obj) = &snapshot.object {
+            details.push(match obj {
+                Ok(obj) => format!(
+                    "{} · {} 个关联对象",
+                    obj["id"].as_str().unwrap_or_default(),
+                    obj["link_count"]
+                ),
+                Err(_) => "上次查询失败，请检查对象 ID 和数据库修订".into(),
+            });
+        }
+        Ok(details.join("\n"))
+    }
+    pub(super) fn chat_query(&mut self, id: &str) -> Result<String, String> {
+        let snapshot = self.chat_snapshot()?;
+        if self.root.is_none() || snapshot.status["revision"] == 0 {
+            return Err("综合后才有可查询的对象索引。".into());
+        }
+        if !valid_id(id)
+            || id.len() > 512
+            || !id.split_once(':').is_some_and(|(kind, name)| {
+                !kind.is_empty()
+                    && kind.bytes().all(|c| c.is_ascii_lowercase())
+                    && !name.trim().is_empty()
+            })
+        {
+            return Err("请提供完整的对象 ID，例如 net:clk。".into());
+        }
+        // Reuse the manual lookup's expected revision, checked binding and background reader.
+        self.input = id.to_owned();
+        self.refresh(Some(self.input.clone()));
+        Ok(format!("已提交只读查询 {id}。结果将在对象追踪区显示。"))
+    }
     pub(super) fn select(&mut self, root: PathBuf, id: Option<String>) {
         self.snapshot = None;
         self.binding = None;
@@ -265,26 +324,26 @@ impl Panel {
     }
     pub(super) fn show(&mut self, ui: &mut Ui, canvas: Canvas<'_>) -> Option<Probe> {
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(crate::theme::color(ui, ACCENT), "Design database");
-            ui.small("Read only");
-            if ui.button("Open folder…").clicked()
+            crate::theme::section(ui, "设计数据库");
+            ui.small("只读");
+            if ui.button("打开目录…").clicked()
                 && let Some(p) = rfd::FileDialog::new()
-                    .set_title("Select a design database")
+                    .set_title("选择设计数据库")
                     .pick_folder()
             {
                 self.select(p, None);
             }
             if self.root.is_some()
                 && ui
-                    .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
+                    .add_enabled(self.pending.is_none(), egui::Button::new("刷新"))
                     .clicked()
             {
                 self.refresh(None);
             }
         });
         let Some(root) = &self.root else {
-            ui.label("Select a database directory to inspect its revision history and trace design objects.");
-            ui.small("For an RTL run, choose the db folder inside a trial.");
+            ui.label("选择数据库目录，即可查看修订历史并追踪设计对象。");
+            ui.small("对于 RTL 工程，请选择对应轮次下的 db 目录。");
             return None;
         };
         ui.add(
@@ -300,7 +359,7 @@ impl Panel {
         if self.pending.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Reading revision…");
+                ui.label("正在读取修订…");
             });
         }
         if !self.error.is_empty() {
@@ -312,26 +371,27 @@ impl Panel {
         ui.separator();
         let binding = canvas.binding(status);
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Trace an object");
+            crate::theme::section(ui, "对象追踪");
             ui.small(binding.unwrap_or_else(|e| e));
         });
         if status["revision"] == 0 {
-            ui.small("Synthesis creates the first object index.");
+            ui.small("综合完成后会生成首份对象索引。");
             return None;
         }
         ui.horizontal_wrapped(|ui| {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.input)
                     .desired_width(160.)
-                    .hint_text("Object ID")
+                    .hint_text("对象 ID")
                     .char_limit(4096),
             );
-            if ui.button("Find").clicked()
+            if ui.button("查找").clicked()
                 || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
             {
                 lookup = Some(self.input.trim().to_owned());
             }
-            if status["summary"]["hierarchy"].is_object() && ui.small_button("RTL tree").clicked() {
+            if status["summary"]["hierarchy"].is_object() && ui.small_button("RTL 层次").clicked()
+            {
                 lookup = Some(format!(
                     "rtl:{}",
                     status["top"].as_str().unwrap_or_default()
@@ -359,7 +419,7 @@ impl Panel {
                 probe = object(ui, obj, &mut lookup, binding.is_ok(), canvas.um);
             }
             None => {
-                ui.small("Enter an object ID or follow a timing path.");
+                ui.small("输入对象 ID，或沿时序路径查看关联对象。");
             }
         }
         if let Some(id) = lookup {
@@ -376,13 +436,20 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
     let phases = steps(s);
     let mut lookup = None;
     let head = s["head"].as_str().unwrap();
-    let top = s["top"].as_str().unwrap_or("Inputs");
+    let top = s["top"].as_str().unwrap_or("输入");
     let pin = |ui: &mut Ui| {
-        if ui.small_button("Copy handoff").on_hover_text("Copy the local database path, top, stage, next step and expected revision as JSON.").clicked(){
-            ui.ctx().copy_text(serde_json::json!({
-                "directory":root.display().to_string(),"top":s["top"],"stage":s["stage"],
-                "revision":rev,"head":head,"next":s["next"],"release_allowed":false
-            }).to_string());
+        if ui
+            .small_button("复制交接信息")
+            .on_hover_text("以 JSON 格式复制本地数据库路径、顶层、阶段、下一步和预期修订。")
+            .clicked()
+        {
+            ui.ctx().copy_text(
+                serde_json::json!({
+                    "directory":root.display().to_string(),"top":s["top"],"stage":s["stage"],
+                    "revision":rev,"head":head,"next":s["next"],"release_allowed":false
+                })
+                .to_string(),
+            );
         }
     };
     ui.separator();
@@ -393,9 +460,9 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
         ui.colored_label(
             crate::theme::color(ui, ACCENT),
             if rev + 1 == phases.len() {
-                "Human review pending".to_owned()
+                "待人工复核".to_owned()
             } else {
-                format!("Next   {}", label(phases[rev + 1]))
+                format!("下一步   {}", label(phases[rev + 1]))
             },
         );
         pin(ui);
@@ -412,23 +479,26 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
             };
             let mut text = RichText::new(label(stage)).color(tint);
             if i == rev {
-                text = text.strong().underline()
+                text = text.strong()
             }
-            ui.label(text).on_hover_text(stage);
+            let phase = ui.label(text).on_hover_text(stage);
+            if i == rev {
+                crate::theme::active_line(ui, phase.rect.expand2(egui::vec2(0., 3.)));
+            }
         }
     });
     let counts = &s["summary"]["counts"];
     ui.horizontal_wrapped(|ui| {
         for (key, label) in [
-            ("inst", "instances"),
-            ("net", "nets"),
-            ("pin", "pins"),
-            ("row", "rows"),
-            ("wire", "wires"),
-            ("via", "vias"),
+            ("inst", "个实例"),
+            ("net", "条网络"),
+            ("pin", "个引脚"),
+            ("row", "行"),
+            ("wire", "段布线"),
+            ("via", "个过孔"),
         ] {
             if let Some(n) = counts[key].as_u64() {
-                ui.label(format!("{n} {label}"));
+                ui.label(format!("{} {label}", crate::studio::count(n)));
             }
         }
         if let Some(n) = s["summary"]["dbu_per_micron"].as_u64() {
@@ -438,7 +508,7 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
     let hierarchy = &s["summary"]["hierarchy"];
     if hierarchy.is_object() {
         ui.small(format!(
-            "RTL    {} modules    ·    {} instances    ·    {} levels",
+            "RTL    {} 个模块    ·    {} 个实例    ·    {} 层",
             hierarchy["definitions"], hierarchy["instances"], hierarchy["depth"]
         ));
     }
@@ -446,10 +516,10 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
     if plan.is_object() {
         let scale = s["summary"]["dbu_per_micron"].as_f64().unwrap_or(1.);
         ui.small(format!(
-            "Global route    {}    ·    overflow {}    ·    pin HPWL {:.2} µm",
+            "全局布线    {}    ·    溢出 {}    ·    引脚 HPWL {:.2} µm",
             plan["panel_tracks"].as_u64().map_or_else(
-                || format!("{} + {} tracks", plan["top_tracks"], plan["bottom_tracks"]),
-                |n| format!("{n} panel tracks")
+                || format!("{} + {} 条轨道", plan["top_tracks"], plan["bottom_tracks"]),
+                |n| format!("{n} 条分区轨道")
             ),
             plan["overflow"],
             plan["hpwl_dbu"].as_f64().unwrap_or_default() / scale
@@ -458,7 +528,7 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
     let tree = &s["summary"]["cts"];
     if tree.is_object() {
         ui.small(format!(
-            "CTS    {} banks    ·    {} sinks    ·    {} inverter stages",
+            "CTS    {} 组    ·    {} 个叶端    ·    {} 级反相器",
             tree["banks"], tree["sinks"], tree["depth"]
         ));
     }
@@ -482,7 +552,7 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
             }
             ui.colored_label(tint, label);
         }
-        ui.small("Module scope · Release blocked");
+        ui.small("仅限模块级检查 · 禁止发布");
     });
     if let (Some(drc), Some(erc), Some(skipped)) = (
         v["drc_checks"].as_u64(),
@@ -491,37 +561,34 @@ fn summary(ui: &mut Ui, s: &Value, root: &Path) -> Option<String> {
     ) {
         ui.horizontal_wrapped(|ui| {
             ui.small(format!(
-                "{drc} DRC checks · {skipped} not run · {erc} ERC checks"
+                "DRC 检查 {drc} 项 · 未运行 {skipped} 项 · ERC 检查 {erc} 项"
             ));
             if v["stack_confirmed"] == false {
                 ui.colored_label(
                     crate::theme::color(ui, WARN),
-                    RichText::new("Stack unconfirmed").small(),
+                    RichText::new("工艺栈未确认").small(),
                 );
             }
         });
     }
-    ui.collapsing(
-        format!("Revision history   ·   {} entries", rev + 1),
-        |ui| {
-            egui::Grid::new("db-history").show(ui, |ui| {
-                for row in s["history"].as_array().unwrap() {
-                    let head = row["head"].as_str().unwrap();
-                    ui.monospace(format!("r{}", row["revision"]));
-                    ui.label(row["stage"].as_str().unwrap());
-                    ui.label(row["actor"].as_str().unwrap());
-                    ui.small(
-                        row["objects"]
-                            .as_u64()
-                            .map_or_else(|| "—".to_owned(), |n| format!("{n} objects")),
-                    );
-                    ui.monospace(&head[..12]).on_hover_text(head);
-                    ui.end_row();
-                }
-            });
-            json_detail(ui, s, "Status JSON");
-        },
-    );
+    ui.collapsing(format!("修订记录   ·   {} 项", rev + 1), |ui| {
+        egui::Grid::new("db-history").show(ui, |ui| {
+            for row in s["history"].as_array().unwrap() {
+                let head = row["head"].as_str().unwrap();
+                ui.monospace(format!("r{}", row["revision"]));
+                ui.label(row["stage"].as_str().unwrap());
+                ui.label(row["actor"].as_str().unwrap());
+                ui.small(
+                    row["objects"]
+                        .as_u64()
+                        .map_or_else(|| "—".to_owned(), |n| format!("{n} objects")),
+                );
+                ui.monospace(&head[..12]).on_hover_text(head);
+                ui.end_row();
+            }
+        });
+        json_detail(ui, s, "Status JSON");
+    });
     lookup
 }
 
@@ -544,19 +611,19 @@ fn timing(ui: &mut Ui, t: &Value) -> Option<String> {
             RichText::new(format!("STA   {result}")).strong(),
         );
         ui.small(format!(
-            "{} ns  ·  {}  ·  Pre-fill estimate  ·  {}",
+            "{} ns  ·  {}  ·  填充前估算  ·  {}",
             t["period_ns"],
             if t["synthetic"] == true {
-                "Synthetic"
+                "合成示例"
             } else {
                 "NLDM"
             },
             if t["clock"] == "virtual" {
-                "Virtual clock"
+                "虚拟时钟"
             } else if t["clock_tree"]["sinks"].as_u64().unwrap_or_default() > 0 {
-                "Propagated clock"
+                "传播时钟"
             } else {
-                "Ideal clock"
+                "理想时钟"
             }
         ))
         .on_hover_text(t["corner"].as_str().unwrap_or_default());
@@ -564,15 +631,15 @@ fn timing(ui: &mut Ui, t: &Value) -> Option<String> {
     if let Some(corners) = t["corners"].as_array() {
         let p = &t["parasitics"];
         ui.small(format!(
-            "SPEF    {} nets   ·   {} RC sections   ·   {:.1} fF   ·   {} timing corners",
+            "SPEF    {} 条网络   ·   {} 段 RC   ·   {:.1} fF   ·   {} 个工况",
             p["nets"],
             p["sections"],
             p["total_cap_ff"].as_f64().unwrap_or_default(),
             corners.len()
         ));
-        ui.collapsing("Timing by corner", |ui| {
+        ui.collapsing("按工况查看时序", |ui| {
             egui::Grid::new("pvt-summary").striped(true).show(ui, |ui| {
-                for col in ["Operating point", "Setup", "Hold", "Skew", "Status"] {
+                for col in ["工况", "建立", "保持", "时钟偏斜", "状态"] {
                     ui.small(col);
                 }
                 ui.end_row();
@@ -607,15 +674,15 @@ fn timing(ui: &mut Ui, t: &Value) -> Option<String> {
     egui::Grid::new("db-time")
         .spacing([14., 4.])
         .show(ui, |ui| {
-            for k in ["Path", "WNS (ns)", "TNS (ns)", "Fails", "Endpoint"] {
+            for k in ["路径", "WNS (ns)", "TNS (ns)", "违规 / 总数", "终点"] {
                 ui.small(k);
             }
             ui.end_row();
-            for (k, name) in [("setup", "Setup"), ("hold", "Hold")] {
+            for (k, name) in [("setup", "建立"), ("hold", "保持")] {
                 let p = &t[k];
                 if ui
                     .small_button(name)
-                    .on_hover_text("Trace the critical path")
+                    .on_hover_text("追踪关键路径")
                     .clicked()
                 {
                     lookup = Some(format!("timing:{k}"));
@@ -640,9 +707,9 @@ fn timing(ui: &mut Ui, t: &Value) -> Option<String> {
             }
         });
     ui.small(format!(
-        "{}   ·   {} clamped lookups   ·   {} load and {} slew violations",
+        "{}   ·   {} 次查表钳位   ·   {} 处负载超限   ·   {} 处转换时间超限",
         if t["parasitics"].is_object() {
-            "Routed RC estimate".to_string()
+            "布线后 RC 估算".to_string()
         } else {
             format!("{} fF/µm assumed", t["wire_ff_per_um"])
         },
@@ -678,23 +745,22 @@ fn object(
             crate::theme::color(ui, ACCENT),
             RichText::new(id).monospace().strong(),
         );
-        if ui.small_button("Copy ID").clicked() {
+        if ui.small_button("复制 ID").clicked() {
             ui.ctx().copy_text(id.into())
         }
         if let Some(b) = bounds(obj) {
             ui.small(format!("DBU   {b:?}"));
             if ui
-                .add_enabled(bound, egui::Button::new("Locate").small())
-                .on_hover_text(
-                    "Zoom to the pre-fill database coordinates. Esc clears the highlight.",
-                )
+                .add_enabled(bound, egui::Button::new("定位版图").small())
+                .on_hover_text("放大至填充前的数据库坐标。按 Esc 清除高亮。")
                 .clicked()
             {
                 probe = Some(Probe {
                     id: id.into(),
+                    path: None,
                     bounds: b,
                     um,
-                    jump: true,
+                    stage: ProbeStage::Waiting,
                 });
             }
         }
@@ -736,14 +802,14 @@ fn object(
     if !links.is_empty() {
         let n = obj["link_count"].as_u64().unwrap_or_default();
         let label = if n > links.len() as u64 {
-            format!("Connected objects   ·   {} of {n}", links.len())
+            format!("关联对象   ·   显示 {} / {n}", links.len())
         } else {
-            format!("Connected objects   ·   {n}")
+            format!("关联对象   ·   {n}")
         };
         let path = obj["kind"] == "timing";
         if path {
             ui.strong(format!(
-                "Critical path   ·   {} nodes   ·   Select a pin to inspect",
+                "关键路径   ·   {} 个节点   ·   选取引脚查看详情",
                 links.len()
             ));
         } else {
@@ -780,88 +846,237 @@ pub(super) struct Canvas<'a> {
 }
 impl Canvas<'_> {
     fn binding(&self, s: &Value) -> Result<&'static str, &'static str> {
-        if s["layout_sha256"].is_null() {
-            return Err("Coordinates available after GDS export.");
+        if !digest(&s["layout_sha256"]) {
+            return Err("导出 GDS 后可查看坐标。");
         }
         if self.markers {
-            return Err("Close DRC markers to locate database objects.");
+            return Err("请关闭 DRC 标记再定位数据库对象。");
         }
         let unit_ok = s["summary"]["dbu_per_micron"]
             .as_u64()
-            .is_some_and(|n| (self.um * n as f64 - 1.).abs() < 1e-8);
+            .is_some_and(|n| matching_units(self.um, n));
         if !unit_ok || s["top"] != self.cell {
-            return Err("Open the matching top-level GDS to locate objects.");
+            return Err("请打开匹配的顶层 GDS 后再定位。");
         }
         let Some(hash) = self.sha else {
-            return Err("Open the matching layout to locate objects.");
+            return Err("请打开匹配的版图后再定位。");
         };
         if s["layout_sha256"] == hash {
-            Ok("GDS matches the compiled layout.")
-        } else if s["checked_sha256"] == hash {
-            Ok("Checked GDS · Locations use pre-fill coordinates.")
+            Ok("当前 GDS 与编译版图匹配。")
+        } else if digest(&s["checked_sha256"]) && s["checked_sha256"] == hash {
+            Ok("已检查的 GDS · 使用填充前坐标（pre-fill）")
         } else {
-            Err("GDS differs from this snapshot. Location disabled.")
+            Err("当前 GDS 与快照不匹配，已禁用定位。")
         }
     }
 }
 
-fn bounds(obj: &Value) -> Option<[i64; 4]> {
-    if let Some(a) = obj["at"].as_array()
-        && a.len() == 2
-    {
-        let (x, y) = (a[0].as_i64()?, a[1].as_i64()?);
-        return Some([x, y, x, y]);
-    }
-    let b: [i64; 4] = serde_json::from_value(obj["bbox"].clone()).ok()?;
+fn matching_units(um: f64, units: u64) -> bool {
+    um.is_finite() && (1..=1_000_000).contains(&units) && (um * units as f64 - 1.).abs() <= 1e-8
+}
+
+fn ordered_box(value: &Value) -> Option<[i64; 4]> {
+    let [x, y, r, t] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let b = [x.as_i64()?, y.as_i64()?, r.as_i64()?, t.as_i64()?];
     (b[0] <= b[2] && b[1] <= b[3]).then_some(b)
 }
 
+pub(crate) fn logic_bounds(issue: &Value) -> Option<[i64; 4]> {
+    ordered_box(&issue["bbox_dbu"]).filter(|b| b.iter().all(|v| i32::try_from(*v).is_ok()))
+}
+
+fn bounds(obj: &Value) -> Option<[i64; 4]> {
+    if !obj["at"].is_null() {
+        let [x, y] = obj["at"].as_array()?.as_slice() else {
+            return None;
+        };
+        let (x, y) = (
+            i32::try_from(x.as_i64()?).ok()?,
+            i32::try_from(y.as_i64()?).ok()?,
+        );
+        return Some([x, y, x, y].map(i64::from));
+    }
+    let b = ordered_box(&obj["bbox"])?;
+    // RDB windows may extend outside the GDS coordinate range. Retain
+    // half-DBU centers when converting their signed coordinates to f64.
+    if obj["kind"] == "violation" {
+        return b.iter().all(|v| v.unsigned_abs() < 1 << 52).then_some(b);
+    }
+    b.iter().all(|v| i32::try_from(*v).is_ok()).then_some(b)
+}
+
+#[derive(PartialEq, Eq)]
+enum ProbeStage {
+    Waiting,
+    ChatWaiting(u64),
+    Focused,
+    Visible,
+}
 pub(crate) struct Probe {
     id: String,
+    path: Option<Box<PathOverlay>>,
     bounds: [i64; 4],
     um: f64,
-    jump: bool,
+    stage: ProbeStage,
 }
 impl Probe {
+    pub(crate) fn in_cell(&self, summary: &sf_core::Summary) -> bool {
+        let [x, y, r, t] = self.bounds;
+        summary.top
+            && summary.bbox.is_some_and(|cell| {
+                cell.min.x <= x && cell.min.y <= y && cell.max.x >= r && cell.max.y >= t
+            })
+    }
+    pub(crate) fn same_target(&self, expected: &Self) -> bool {
+        self.id == expected.id
+            && self.bounds == expected.bounds
+            && self.um == expected.um
+            && self.path == expected.path
+    }
+    pub(crate) fn is_trace(&self) -> bool {
+        self.path.is_some()
+    }
+    pub(crate) fn waiting(&self) -> bool {
+        matches!(self.stage, ProbeStage::Waiting | ProbeStage::ChatWaiting(_))
+    }
+    pub(crate) fn bind_chat(&mut self, seq: u64) {
+        if self.stage == ProbeStage::Waiting {
+            self.stage = ProbeStage::ChatWaiting(seq);
+        }
+    }
+    pub(crate) fn queued_chat(&self) -> Option<u64> {
+        match self.stage {
+            ProbeStage::ChatWaiting(seq) => Some(seq),
+            _ => None,
+        }
+    }
+    pub(crate) fn visible(&self) -> bool {
+        self.stage == ProbeStage::Visible
+    }
+    pub(crate) fn description(&self) -> String {
+        if let Some(path) = &self.path {
+            return path.description.clone();
+        }
+        let [x, y, r, t] = self.bounds;
+        let name = self.id.chars().take(110).collect::<String>();
+        format!("{name}\nDBU  ({x}, {y}) → ({r}, {t})")
+    }
+    pub(crate) fn from_logic(
+        issue: &Value,
+        sha: Option<&str>,
+        cell: &str,
+        um: f64,
+    ) -> Option<Self> {
+        let hash = sha?;
+        let units = issue["dbu_per_micron"].as_u64()?;
+        if !valid_id(cell)
+            || issue["top"] != cell
+            || !matching_units(um, units)
+            || !digest(&issue["layout_sha256"])
+            || (issue["layout_sha256"] != hash
+                && (!digest(&issue["checked_sha256"]) || issue["checked_sha256"] != hash))
+        {
+            return None;
+        }
+        let id = issue["label"].as_str()?;
+        if id.trim().is_empty() || !valid_id(id) {
+            return None;
+        }
+        let bounds = logic_bounds(issue)?;
+        let path = match issue.get("path_overlay") {
+            Some(raw) => Some(Box::new(PathOverlay::checked(raw, bounds)?)),
+            None => None,
+        };
+        Some(Self {
+            id: id.to_owned(),
+            path,
+            bounds,
+            um,
+            stage: ProbeStage::Waiting,
+        })
+    }
     pub(crate) fn focus(&mut self, viewport: Rect, camera: &mut Camera) {
-        if std::mem::take(&mut self.jump) {
+        if self.waiting() && viewport.is_finite() && viewport.is_positive() {
+            self.stage = ProbeStage::Focused;
             let [x, y, r, t] = self.bounds.map(|v| v as f64);
             camera.center = [(x + r) * 0.5, (y + t) * 0.5];
+            if self.path.is_some() {
+                let w = (r - x).max(1.0 / self.um);
+                let h = (t - y).max(1.0 / self.um);
+                camera.zoom = (0.76
+                    * (viewport.width() as f64 / w).min(viewport.height() as f64 / h))
+                .clamp(1e-12, 1e4);
+                return;
+            }
             let scale = (r - x).max(t - y).max(0.25 / self.um);
             camera.zoom =
                 (viewport.width().min(viewport.height()) as f64 / (scale * 2.2)).clamp(1e-12, 1e4);
         }
     }
-    pub(crate) fn paint(&self, p: &egui::Painter, viewport: Rect, camera: Camera) {
+    pub(crate) fn paint(&mut self, p: &egui::Painter, viewport: Rect, camera: Camera) {
+        if self.waiting() {
+            return;
+        }
+        self.stage = ProbeStage::Focused;
+        if !viewport.is_finite() || !viewport.is_positive() {
+            return;
+        }
         let [x, y, r, t] = self.bounds.map(|v| v as f64);
         let region = Rect::from_two_pos(
             camera.screen(viewport, [x, y]),
             camera.screen(viewport, [r, t]),
         )
         .expand(6.);
-        if !region.intersects(viewport) {
+        if !region.is_finite() || !region.intersects(viewport.intersect(p.clip_rect())) {
             return;
         }
-        p.rect_stroke(
-            region,
-            2.,
-            egui::Stroke::new(2.0_f32, WARN),
-            egui::StrokeKind::Outside,
+        if let Some(path) = &self.path {
+            if path.paint(p, viewport, camera, &self.id) {
+                self.stage = ProbeStage::Visible;
+            }
+            return;
+        }
+        self.stage = ProbeStage::Visible;
+        // Back the fine highlight with a dark outline on either canvas.
+        let dark = p.ctx().style().visuals.dark_mode;
+        let ink = if dark {
+            Color32::WHITE
+        } else {
+            crate::theme::SHELL_PINK
+        };
+        let base = Color32::from_rgb(32, 33, 36);
+        for (width, color) in [(5.0_f32, base), (2.0_f32, ink)] {
+            p.rect_stroke(
+                region,
+                2.,
+                egui::Stroke::new(width, color),
+                egui::StrokeKind::Middle,
+            );
+        }
+        let width = viewport.width() - 20.;
+        if width < 30. || viewport.height() < 38. {
+            return;
+        }
+        let mut job = egui::text::LayoutJob::simple(
+            self.id.clone(),
+            egui::FontId::monospace(13.),
+            Color32::WHITE,
+            width,
         );
-        let text = p.layout_no_wrap(self.id.clone(), egui::FontId::monospace(13.), WARN);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        let text = p.layout_job(job);
+        let left = viewport.left() + 8.;
+        let top = viewport.top() + 8.;
         let pos = egui::pos2(
-            (region.center().x - text.size().x * 0.5).clamp(
-                viewport.left() + 4.,
-                (viewport.right() - text.size().x - 4.).max(viewport.left() + 4.),
-            ),
-            (region.top() - text.size().y - 14.).max(viewport.top() + 42.),
+            (region.center().x - text.size().x * 0.5)
+                .clamp(left, (viewport.right() - text.size().x - 8.).max(left)),
+            (region.top() - text.size().y - 10.)
+                .clamp(top, (viewport.bottom() - text.size().y - 8.).max(top)),
         );
-        p.rect_filled(
-            Rect::from_min_size(pos, text.size()).expand(4.),
-            2.,
-            crate::BG,
-        );
-        p.galley(pos, text, WARN);
+        p.rect_filled(Rect::from_min_size(pos, text.size()).expand(4.), 3., base);
+        p.galley(pos, text, Color32::WHITE);
     }
 }
 

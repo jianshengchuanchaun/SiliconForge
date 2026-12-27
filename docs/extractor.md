@@ -60,10 +60,45 @@ python -I -B scripts/sf_signoff/memory.py BUDGET.json EXISTING_DIR
 
 监控按间隔取样。组内 RSS 可能重复统计共享页面，短时突增也可能发生在两次采样之间。预检不预留资源，监控不能保证消除内核 OOM。应结合受控调度、足够的容量余量和独立的系统记录判断失败原因。仅凭退出码 255、低内存提示或进程消失无法认定发生了 OOM。即使资源检查全通过也不会自动放行版图。
 
+## 填充后外部提取与多模式多工况检查
+
+准备同一 r6 数据库、已核对的本地程序和[每个 RC 工况的提取回执或执行计划](analyses.md)。矩阵只接受受检 GDS、源网表、独立 LVS 与原件摘要一致的完整 SPEF。布线前后不同版本的清单、已排除电源网的结果和内部生成的回放均不能替代外部提取。每次运行要新建独立目录。
+
+以下命令分别用于导入已完成的提取，以及在有授权的 Linux 主机串行执行各套已审核的计划。仅执行第二条时才允许启动外部提取器，每个 xACT 计划都必须包含上文的资源预算。TVF 和提取器由操作员审核。文件摘要只核对内容完整性。
+
+```sh
+python -I -B scripts/sf_signoff/pex_matrix.py EXE DB IMPORT.json NEW_DIR IMPORT_SHA256
+python -I -B scripts/sf_signoff/pex_matrix.py EXE DB RUN.json OTHER_DIR RUN_SHA256 --authorize-extract
+```
+
+矩阵请求采用以下结构。把 `binding` 替换为 `pex.verified(DB)` 返回的完整对象，把示例摘要替换为各输入 JSON 原始字节的 SHA-256。工况名称应和相应回执的 `corner` 一致。执行时改用 `"action":"xact"`，在 `jobs` 中由相对路径指向各工况的 `siliconforge.xact-plan.v1` 文件。确认整个矩阵后再计算命令行要求的请求文件摘要。
+
+```json
+{
+  "schema": "siliconforge.pex-matrix-plan.v1",
+  "action": "import",
+  "binding": {},
+  "release_allowed": false,
+  "target": {"hold_ps": 100, "setup_ns": 1.8},
+  "jobs": [
+    {"file": "low/receipt.json", "corner": "low", "sha256": "<digest>"},
+    {"file": "typ/receipt.json", "corner": "typ", "sha256": "<digest>"},
+    {"file": "high/receipt.json", "corner": "high", "sha256": "<digest>"}
+  ]
+}
+```
+
+每轮把一组 RC 工况映射到 r0 时序库中的全部温压工况，调用 `siliconforge db backannotate-mcmm DB PLAN OUT HOLD_PS SETUP_NS`。通过轮换映射覆盖每个 PVT 与每个 RC 的组合，每个组合运行原始功能约束和时钟周期缩短 50 ps 的压力测试。三组 PVT 和三份独立 RC 对应 18 个场景。时钟压力测试不提供扫描、测试向量或其他功能模式的覆盖。当前求解器只接受[支持的 SPEF 子集](../crates/sf-sta/README.md)。单文件上限 128 MiB，每组按 PVT 累计上限 512 MiB。
+
+根目录的 `manifest.json` 记录最差 Hold 与 Setup 场景、全部场景、审核项和输入摘要。`rc-N/pex/manifest.json` 是独立提取清单，`analysis-N/mcmm.json` 是本轮的模式和温压报告，`analysis-N/timing.json` 保存功能工况明细。重复 RC 网络、未确认工艺栈或待核对的警告会触发 `INCONCLUSIVE`。提取中断、负电阻审计、镜像冲突、原件改变或网络覆盖不全均会阻止生成完整矩阵。请查看已保留的本地阶段文件。工具不以内部估算补齐缺失场景。即使所有裕量达标，结果也保持 `signoff=false` 与 `release_allowed=false`。
+
 ## 合成回归
 
 ```sh
 python -B -m unittest discover -s scripts -p "test_sf_memory.py"
+python -B -m unittest discover -s scripts -p "test_sf_parasitics.py"
+python -B -m unittest discover -s scripts -p "test_sf_pex_matrix.py"
+cargo test -p sf-agent backannotation
 ```
 
 测试使用合成内存和 cgroup 文件、模拟提取器与短时 Python 子进程。Linux 额外测试受控进程组的中止，不需要实际 EDA 工具或商业工艺。

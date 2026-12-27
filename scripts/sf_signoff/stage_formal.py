@@ -47,7 +47,7 @@ def _state(synth, profile):
     return config, raw, bits
 
 
-def run(db, stage, out, profile=None):
+def run(db, stage, out, profile=None, *, layout_reference=None):
     db = Path(db).resolve(strict=True)
     out = Path(out).resolve()
     require(not out.is_relative_to(db), 'Choose a separate proof directory')
@@ -55,8 +55,9 @@ def run(db, stage, out, profile=None):
     result = dict(schema='siliconforge.stage-formal.v1', stage=stage, top=None,
                   status='INCONCLUSIVE', comparisons=0, proved=0, binding={},
                   release_allowed=False)
+    context, gold = {}, None
     try:
-        checkpoint = load_stage(db, stage)
+        checkpoint = load_stage(db, stage, context)
         top, synth, binding = checkpoint['top'], checkpoint['synth'], checkpoint['binding']
         result.update(top=top, binding=binding, evidence=checkpoint['evidence'])
         config, raw, bits = _state(synth, profile)
@@ -81,6 +82,15 @@ def run(db, stage, out, profile=None):
     except (KeyError, IndexError, ValueError, TypeError, AttributeError, ArithmeticError,
             RecursionError, ImportError, OSError, subprocess.SubprocessError) as error:
         result.update(status='INCONCLUSIVE', reason=f'{type(error).__name__}: {str(error)[:240]}')
+    if context.get('binding') and result['status'] != 'EQUIVALENT':
+        # A failed reconstruction can still expose the validated stage and the missing cut.
+        result.update(top=context['synth']['top'], binding=context['binding'])
+        try:
+            from sf_signoff.localize import analyze
+            result['findings'] = analyze(context, result, gold, layout_reference or db)
+        except (ValueError, OSError, TypeError, KeyError, IndexError, AttributeError,
+                ArithmeticError, RecursionError) as error:
+            result['localization_error'] = str(error)[:240]
     with (out / 'manifest.json').open('x', encoding='utf8') as f:
         json.dump(result, f, indent=2, sort_keys=True, allow_nan=False)
     return result

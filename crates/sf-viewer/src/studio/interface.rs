@@ -5,9 +5,6 @@ use egui::{
     StrokeKind, Ui, vec2,
 };
 
-const NAVY: Color32 = Color32::from_rgb(13, 20, 30);
-const CARD: Color32 = Color32::from_rgb(24, 35, 49);
-const BORDER: Color32 = Color32::from_rgb(47, 63, 81);
 const TEXT: Color32 = Color32::from_rgb(231, 240, 249);
 const SKY: Color32 = Color32::from_rgb(123, 187, 255);
 const LILAC: Color32 = Color32::from_rgb(188, 164, 252);
@@ -88,78 +85,7 @@ pub(super) fn named(name: &str) -> Option<Tool> {
         _ => TOOLS.iter().find(|item| item.3 == name).map(|item| item.0),
     }
 }
-fn primary(label: &str) -> Button<'_> {
-    Button::new(RichText::new(label).strong().color(NAVY))
-        .fill(ACCENT)
-        .corner_radius(6)
-}
-fn label(ui: &Ui, at: egui::Pos2, text: &str, size: f32, color: Color32) {
-    ui.painter().text(
-        at,
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(size),
-        color,
-    );
-}
-fn tile(ui: &mut Ui, tool: Tool, title: &str, sub: &str, col: Color32, size: egui::Vec2) -> bool {
-    let col = crate::theme::color(ui, col);
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hover = resp.hovered() || resp.has_focus();
-    let p = ui.painter();
-    p.rect(
-        r,
-        10,
-        if hover {
-            crate::theme::color(ui, Color32::from_rgb(32, 48, 66))
-        } else {
-            crate::theme::color(ui, CARD)
-        },
-        Stroke::new(
-            1.0_f32,
-            if hover {
-                col
-            } else {
-                crate::theme::color(ui, BORDER)
-            },
-        ),
-        StrokeKind::Inside,
-    );
-    let start = r.left_center();
-    let icon = start + vec2(if size.x < 198. { 25. } else { 34. }, 0.);
-    p.rect_filled(
-        egui::Rect::from_center_size(icon, vec2(38., 38.)),
-        9,
-        col.gamma_multiply(0.11),
-    );
-    icons::draw(p, icon, tool, col);
-    label(
-        ui,
-        icon + vec2(30., -11.),
-        title,
-        16.,
-        crate::theme::color(ui, TEXT),
-    );
-    label(
-        ui,
-        icon + vec2(30., 12.),
-        sub,
-        13.,
-        crate::theme::color(ui, MUTED),
-    );
-    if hover {
-        p.text(
-            r.right_top() + vec2(-11., 10.),
-            Align2::RIGHT_TOP,
-            "↗",
-            FontId::proportional(15.),
-            col,
-        );
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-}
-fn count(n: u64) -> String {
+pub(crate) fn count(n: u64) -> String {
     if n < 1000 {
         n.to_string()
     } else {
@@ -248,363 +174,72 @@ fn heading(ui: &mut Ui, title: &str, description: &str) {
         ui.colored_label(crate::theme::color(ui, MUTED), description);
     });
 }
+mod chrome;
+mod home;
+mod inspector;
+mod switcher;
+use crate::theme::{self, palette};
+#[derive(Default)]
+pub(super) struct Shell {
+    rail: Option<bool>,
+    inspector: Option<bool>,
+    filter: String,
+    scope: usize,
+    switcher: switcher::Switcher,
+    summary: inspector::Summary,
+}
+
+#[cfg(test)]
+mod tests;
+impl Shell {
+    fn can_inspect(&self, width: f32) -> bool {
+        width >= if self.rail == Some(true) { 1060. } else { 940. }
+    }
+}
 impl Studio {
-    fn header(&self, ctx: &Context, cmd: &mut Option<Command>) {
-        egui::TopBottomPanel::top("studio.header")
-            .frame(
-                Frame::NONE
-                    .fill(self.appearance.tone(CARD))
-                    .inner_margin(egui::Margin::symmetric(24, 12)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(36.);
-                    let (r, response) = ui.allocate_exact_size(vec2(34., 34.), Sense::click());
-                    icons::mark(ui.painter(), r.center());
-                    if response.on_hover_text("返回工作台").clicked() {
-                        *cmd = Some(Command::Home);
-                    }
-                    ui.add_space(2.);
-                    ui.label(
-                        RichText::new("SiliconForge")
-                            .color(self.appearance.tone(TEXT))
-                            .strong()
-                            .size(22.),
-                    );
-                    ui.label(
-                        RichText::new("Studio")
-                            .color(self.appearance.tone(ACCENT))
-                            .size(22.),
-                    );
-                    ui.label(
-                        RichText::new(concat!(" v", env!("CARGO_PKG_VERSION")))
-                            .color(self.appearance.tone(MUTED))
-                            .size(12.),
-                    );
-                    if self.screen != Screen::Home {
-                        ui.add_space(12.);
-                        if ui.button("← 工作台").clicked() {
-                            *cmd = Some(Command::Home);
-                        }
-                    }
-                    if self.closure.busy() {
-                        ui.spinner();
-                        if ui.button("候选运行中").clicked() {
-                            *cmd = Some(Command::Launch(Tool::Closure));
-                        }
-                    }
-                    if self.tasks.busy() {
-                        ui.spinner();
-                        if ui.button("运行中").clicked() {
-                            *cmd = Some(Command::Launch(Tool::Flow));
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button(if self.appearance.dark {
-                                "浅色模式"
-                            } else {
-                                "深色模式"
-                            })
-                            .on_hover_text("切换主题并记住选择")
-                            .clicked()
-                        {
-                            *cmd = Some(Command::ToggleTheme);
-                        }
-                        for (s, mode) in [("Agent 模式", true), ("工程师模式", false)] {
-                            let active = mode == self.agent;
-                            let b = Button::new(RichText::new(s).color(if active {
-                                self.appearance.tone(ACCENT)
-                            } else {
-                                self.appearance.tone(MUTED)
-                            }))
-                            .min_size(vec2(105., 32.))
-                            .corner_radius(6)
-                            .fill(if active {
-                                self.appearance.tone(Color32::from_rgb(23, 64, 68))
-                            } else {
-                                self.appearance.tone(NAVY)
-                            })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if active {
-                                    self.appearance.tone(ACCENT)
-                                } else {
-                                    self.appearance.tone(BORDER)
-                                },
-                            ));
-                            if ui.add(b).clicked() {
-                                *cmd = Some(Command::Mode(mode));
-                            }
-                        }
-                        if (self.app.source_path.is_some() || self.app.dirty)
-                            && ui
-                                .button(if self.app.dirty {
-                                    "返回版图 *"
-                                } else {
-                                    "返回版图"
-                                })
-                                .clicked()
-                        {
-                            *cmd = Some(Command::BackToCanvas);
-                        }
-                    });
-                });
-            });
-    }
-    fn home(&self, ui: &mut Ui, cmd: &mut Option<Command>) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("工作台")
-                    .size(26.)
-                    .color(self.appearance.tone(TEXT))
-                    .strong(),
-            );
-            ui.add_space(10.);
-            if let Some(item) = &self.active {
-                ui.colored_label(self.appearance.tone(MUTED), "当前工程");
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&item.title)
-                            .color(self.appearance.tone(ACCENT))
-                            .size(16.),
-                    )
-                    .truncate(),
-                );
-            } else {
-                ui.colored_label(
-                    self.appearance.tone(MUTED),
-                    "选择最近工程，或从设计工具开始",
-                );
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(primary("＋ 打开工程"))
-                    .on_hover_text("选择 RTL 工程 project.json 或 GDS 版图")
-                    .clicked()
-                {
-                    *cmd = Some(Command::Pick);
-                }
-                if ui.button("打开数据库").clicked() {
-                    *cmd = Some(Command::BrowseDb);
-                }
-                if ui.button("示例工程").clicked() {
-                    *cmd = Some(Command::Sample);
-                }
-            });
-        });
-        ui.add_space(18.);
-        let space = ui.available_width();
-        let side = (space * 0.32).clamp(294., 415.);
-        let left = space - side - 26.;
-        let h = ((ui.available_height() - 144.) / 4.).clamp(74., 112.);
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(vec2(left, 0.), Layout::top_down(Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    heading(ui, "设计工具", "Design tools");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                Button::new(
-                                    RichText::new(if self.agent {
-                                        "自动流程  →"
-                                    } else {
-                                        "分步运行  →"
-                                    })
-                                    .color(self.appearance.tone(ACCENT)),
-                                )
-                                .fill(self.appearance.tone(Color32::from_rgb(22, 62, 66))),
-                            )
-                            .clicked()
-                        {
-                            *cmd = Some(Command::Launch(Tool::Flow));
-                        }
-                    });
-                });
-                ui.add_space(4.);
-                ui.spacing_mut().item_spacing = vec2(10., 10.);
-                let w = (left - 20.) / 3.;
-                for row in TOOLS.chunks(3) {
-                    ui.horizontal(|ui| {
-                        for &(t, title, sub, _, col) in row {
-                            if tile(ui, t, title, sub, col, vec2(w, h)) {
-                                *cmd = Some(Command::Launch(t));
-                            }
-                        }
-                    });
-                }
-                ui.add_space(1.);
-                ui.horizontal_wrapped(|ui| {
-                    for (title, t) in [
-                        ("自动修复与收敛", Tool::Closure),
-                        ("设计数据库", Tool::Db),
-                        ("网表实现", Tool::Netlist),
-                        ("单元行", Tool::Row),
-                        ("RTL 验证流程", Tool::RtlFlow),
-                        ("AI 讨论", Tool::Assistant),
-                    ] {
-                        if ui.button(title).clicked() {
-                            *cmd = Some(Command::Launch(t));
-                        }
-                    }
-                });
-            });
-            ui.add_space(14.);
-            ui.allocate_ui_with_layout(vec2(side, 0.), Layout::top_down(Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(30.);
-                    heading(ui, "最近工程", "上次记录");
-                });
-                ui.add_space(4.);
-                if self.catalog.items.is_empty() {
-                    ui.colored_label(
-                        self.appearance.tone(MUTED),
-                        "打开工程后，记录会显示在这里。",
-                    );
-                    if ui.button("打开示例工程").clicked() {
-                        *cmd = Some(Command::Sample);
-                    }
-                }
-                for (i, item) in self.catalog.items.iter().enumerate() {
-                    let current = self.active.as_ref().is_some_and(|a| a.id == item.id);
-                    let (r, _) =
-                        ui.allocate_exact_size(vec2(side, (h * 4. + 6.) / 5.), Sense::hover());
-                    let split = r.right() - 68.;
-                    let select = ui.interact(
-                        r.with_max_x(split),
-                        ui.id().with(("select", i)),
-                        Sense::click(),
-                    );
-                    let open = ui.interact(
-                        r.with_min_x(split),
-                        ui.id().with(("open", i)),
-                        Sense::click(),
-                    );
-                    let hovered = select.hovered() || open.hovered();
-                    ui.painter().rect(
-                        r,
-                        9,
-                        if current {
-                            self.appearance.tone(Color32::from_rgb(21, 53, 61))
-                        } else {
-                            self.appearance.tone(CARD)
-                        },
-                        Stroke::new(
-                            1.0_f32,
-                            if current || hovered {
-                                self.appearance.tone(ACCENT)
-                            } else {
-                                self.appearance.tone(BORDER)
-                            },
-                        ),
-                        StrokeKind::Inside,
-                    );
-                    let start = r.left_center() + vec2(14., 0.);
-                    let (info, color) = project_info(item, self.verification.sta_state(item));
-                    let color = self.appearance.tone(color);
-                    let text = ui
-                        .painter()
-                        .with_clip_rect(r.with_max_x(split - 3.).intersect(ui.clip_rect()));
-                    text.text(
-                        start - vec2(0., 21.),
-                        Align2::LEFT_CENTER,
-                        &item.title,
-                        FontId::proportional(16.),
-                        self.appearance.tone(TEXT),
-                    );
-                    text.text(
-                        start,
-                        Align2::LEFT_CENTER,
-                        &item.subtitle,
-                        FontId::proportional(12.5),
-                        self.appearance.tone(MUTED),
-                    );
-                    // The open target occupies the upper half of the row.
-                    let summary = ui
-                        .painter()
-                        .with_clip_rect(r.shrink(3.).intersect(ui.clip_rect()));
-                    summary.text(
-                        start + vec2(0., 21.),
-                        Align2::LEFT_CENTER,
-                        &info,
-                        FontId::proportional(12.),
-                        color,
-                    );
-                    label(
-                        ui,
-                        egui::pos2(split + 4., r.center().y - 6.),
-                        "打开 →",
-                        14.,
-                        self.appearance.tone(ACCENT),
-                    );
-                    if select
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!(
-                            "选择 {}，再点击左侧工具\n上次记录  {info}",
-                            item.title
-                        ))
-                        .clicked()
-                    {
-                        *cmd = Some(Command::Recent(i, false));
-                    }
-                    if open
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(if item.db.is_some() {
-                            "打开设计数据库"
-                        } else {
-                            "打开工程"
-                        })
-                        .clicked()
-                    {
-                        *cmd = Some(Command::Recent(i, true));
-                    }
-                }
-                ui.add_space(5.);
-                ui.colored_label(
-                    self.appearance.tone(MUTED),
-                    "点击工程名选择工程，点击「打开」进入设计。",
-                );
-            });
-        });
-    }
     fn page(&mut self, ui: &mut Ui, cmd: &mut Option<Command>) {
-        ui.horizontal_wrapped(|ui| {
+        let theme = palette(ui);
+        ui.horizontal(|ui| {
+            ui.set_height(28.);
+            if ui.button("工作台").on_hover_text("返回工作台").clicked() {
+                *cmd = Some(Command::Home)
+            }
+            ui.colored_label(theme.muted, "/");
             let title = self
                 .active
                 .as_ref()
-                .map(|p| p.title.as_str())
-                .unwrap_or("未选择工程");
-            ui.label(
-                RichText::new(title)
-                    .size(18.)
-                    .strong()
-                    .color(self.appearance.tone(ACCENT)),
-            );
-            ui.separator();
-            for &(t, text, _, _, _) in &TOOLS {
-                if let Tool::Module(m) = t
-                    && ui
-                        .selectable_label(self.screen == Screen::Module(m), text)
-                        .clicked()
+                .map_or("未选择工程", |p| p.title.as_str());
+            ui.add_sized(
+                [ui.available_width().min(310.) - 124., 24.],
+                egui::Label::new(egui::RichText::new(title).strong()).truncate(),
+            )
+            .on_hover_text(title);
+            let tool = match self.screen {
+                Screen::Module(m) => Some(Tool::Module(m)),
+                Screen::Verify => Some(Tool::Verify),
+                _ => None,
+            };
+            if let Some((_, name, ..)) = TOOLS.iter().find(|j| Some(j.0) == tool) {
+                ui.colored_label(theme.muted, "/");
+                ui.label(RichText::new(*name).size(17.).strong().color(theme.text));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("打开工程…").clicked() {
+                    *cmd = Some(Command::Pick);
+                }
+                if self.screen == Screen::Verify
+                    && self
+                        .active
+                        .as_ref()
+                        .is_some_and(|p| p.gds.is_some() && (p.db.is_some() || p.project.is_some()))
+                    && ui.button("查看版图").clicked()
                 {
-                    *cmd = Some(Command::Launch(t));
+                    *cmd = Some(Command::Launch(Tool::Layout));
                 }
-            }
-            for (t, name, page) in [
-                (Tool::Verify, "验证管理器", Screen::Verify),
-                (Tool::Closure, "自动修复", Screen::Closure),
-                (Tool::Flow, "运行流程", Screen::Flow),
-            ] {
-                if ui.selectable_label(self.screen == page, name).clicked() {
-                    *cmd = Some(Command::Launch(t));
-                }
-            }
-            if ui.button("打开工程…").clicked() {
-                *cmd = Some(Command::Pick);
-            }
+            });
         });
         ui.separator();
-        ui.add_space(6.);
+        ui.add_space(3.);
         match self.screen {
             Screen::Module(m) => {
                 let project = self.active.as_ref().and_then(|p| p.project.as_deref());
@@ -616,6 +251,8 @@ impl Studio {
                         OpenDb => Command::Launch(Tool::Db),
                         OpenLayout => Command::Launch(Tool::Layout),
                         Run => Command::Launch(Tool::Flow),
+                        JumpRtl => Command::Launch(Tool::Module(Module::Rtl)),
+                        JumpLayout(v) => Command::JumpLayout(v),
                         Trace(id) => Command::Trace(id),
                     });
                 }
@@ -631,28 +268,39 @@ impl Studio {
                         },
                         "RTL → GDS",
                     );
-                    ui.add_space(6.);
-                    if self.active.is_some() && self.project().is_none() && self.db().is_none() {
-                        ui.colored_label(
-                            self.appearance.tone(GOLD),
-                            "当前工程只有版图。请进入物理验证，或选择 RTL 工程后执行数字流程。",
-                        );
-                        ui.horizontal(|ui| {
-                            for (name, action) in [
-                                ("物理验证", Command::Launch(Tool::Verify)),
-                                ("打开 RTL 工程", Command::Pick),
-                                ("载入示例", Command::Sample),
-                            ] {
-                                if ui.button(name).clicked() {
-                                    *cmd = Some(action);
-                                }
-                            }
-                        });
-                        return;
+                    if self.agent && ui.button("返回对话").clicked() {
+                        *cmd = Some(Command::Launch(Tool::Agent));
                     }
-                    let project = self.active.as_ref().and_then(|p| p.project.as_deref());
-                    let db = self.active.as_ref().and_then(|p| p.db.as_deref());
-                    if let Some(action) = self.tasks.show(ui, project, db, self.agent) {
+                    ui.add_space(6.);
+                    let action =
+                        if self.active.is_some() && self.project().is_none() && self.db().is_none()
+                        {
+                            ui.colored_label(
+                                self.appearance.tone(GOLD),
+                                "当前工程只有版图。请进入物理验证，或选择 RTL 工程后执行数字流程。",
+                            );
+                            ui.horizontal(|ui| {
+                                for (name, action) in [
+                                    ("物理验证", Command::Launch(Tool::Verify)),
+                                    ("打开 RTL 工程", Command::Pick),
+                                    ("载入示例", Command::Sample),
+                                ] {
+                                    if ui.button(name).clicked() {
+                                        *cmd = Some(action);
+                                    }
+                                }
+                            });
+                            if self.agent {
+                                self.tasks.layout_links(ui)
+                            } else {
+                                None
+                            }
+                        } else {
+                            let project = self.active.as_ref().and_then(|p| p.project.as_deref());
+                            let db = self.active.as_ref().and_then(|p| p.db.as_deref());
+                            self.tasks.show(ui, project, db, self.agent)
+                        };
+                    if let Some(action) = action {
                         use automation::Action::*;
                         *cmd = Some(match action {
                             Project(p) => Command::Project(p),
@@ -667,6 +315,32 @@ impl Studio {
             }
             Screen::Verify => {
                 ScrollArea::vertical().id_salt("physical").show(ui, |ui| {
+                    if let Some(p) = self
+                        .active
+                        .as_ref()
+                        .filter(|p| p.db.is_some() || p.project.is_some())
+                    {
+                        ui.push_id("unified-checks", |ui| {
+                            if let Some(a) = self.workspace.show(
+                                ui,
+                                Module::Verification,
+                                p.project.as_deref(),
+                                p.db.as_deref(),
+                            ) {
+                                use workspaces::Action::*;
+                                *cmd = Some(match a {
+                                    Project(p) => Command::Project(p),
+                                    OpenDb => Command::Launch(Tool::Db),
+                                    OpenLayout => Command::Launch(Tool::Layout),
+                                    Run => Command::Launch(Tool::Flow),
+                                    Trace(id) => Command::Trace(id),
+                                    JumpRtl => Command::Launch(Tool::Module(Module::Rtl)),
+                                    JumpLayout(v) => Command::JumpLayout(v),
+                                });
+                            }
+                        });
+                        ui.separator();
+                    }
                     if self.remote.show(ui, &self.host, &mut self.watch) {
                         self.verification.reload();
                     }
@@ -695,24 +369,57 @@ impl Studio {
     }
     pub(super) fn show(&mut self, ctx: &Context) {
         let mut cmd = None;
-        self.header(ctx, &mut cmd);
-        egui::TopBottomPanel::bottom("studio.status").frame(Frame::NONE.fill(self.appearance.tone(CARD)).inner_margin(egui::Margin::symmetric(24,7))).show(ctx,|ui|{
-            ui.horizontal(|ui|{
-                ui.colored_label(self.appearance.tone(ACCENT),"●");
-                ui.colored_label(self.appearance.tone(MUTED),if self.tasks.busy(){"本地任务运行中"}else{"本地工作区"});
-                ui.separator();
-                ui.colored_label(self.appearance.tone(MUTED),"RTL    /    Synthesis    /    Place & Route    /    GDS    /    Verification");
-                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{ui.colored_label(self.appearance.tone(MUTED),"发布前需人工复核");});
-            });
-        });
+        self.chat_keys(ctx, self.shell.switcher.visible());
+        self.chrome(ctx, &mut cmd);
+        if self.shell.switcher.visible() {
+            // Chrome can open the palette in this very frame, before the
+            // background composer is drawn. Let the palette own the input.
+            self.chat.blur(ctx);
+            self.shell.switcher.claim_input(ctx);
+        }
+        if self.chat.open {
+            self.chat_side(ctx);
+        } else {
+            self.inspector(ctx, &mut cmd);
+        }
+        let p = theme::tones(self.appearance.dark);
+        let home = self.screen == Screen::Home;
+        let light = !self.appearance.dark;
+        let edge = if home {
+            if light && ctx.available_rect().width() >= 658. {
+                12
+            } else {
+                0
+            }
+        } else if light {
+            18
+        } else {
+            14
+        };
+        let mut surface = Frame::NONE
+            .fill(p.bg)
+            .inner_margin(egui::Margin::symmetric(edge, if home { 0 } else { 8 }));
+        if light {
+            let body = ctx.available_rect();
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                egui::Rect::from_min_size(body.min, vec2(16., 16.)),
+                0,
+                theme::SHELL_TOP,
+            );
+            surface = surface
+                .corner_radius(egui::CornerRadius {
+                    nw: 14,
+                    ..Default::default()
+                })
+                .stroke(Stroke::new(1.0_f32, p.border));
+        }
         egui::CentralPanel::default()
-            .frame(
-                Frame::NONE
-                    .fill(self.appearance.tone(NAVY))
-                    .inner_margin(egui::Margin::symmetric(26, 20)),
-            )
+            .frame(surface)
             .show(ctx, |ui| {
                 if !self.message.is_empty() {
+                    if light && home {
+                        ui.add_space(10.);
+                    }
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button("关闭").clicked() {
                             cmd = Some(Command::Clear);
@@ -721,27 +428,18 @@ impl Studio {
                     });
                     ui.add_space(5.);
                 }
-                if self.screen == Screen::Home {
-                    ScrollArea::vertical()
-                        .id_salt("studio.home")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| self.home(ui, &mut cmd));
+                if self.chat_center() {
+                    self.chat_main(ui, &mut cmd);
+                } else if self.screen == Screen::Home {
+                    self.home(ui, &mut cmd);
                 } else {
                     self.page(ui, &mut cmd);
                 }
             });
-        if let Some(job) = &self.loading {
-            egui::Modal::new("reading.gds".into()).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("正在校验并加载版图…");
-                });
-                ui.colored_label(
-                    self.appearance.tone(MUTED),
-                    job.path.file_name().unwrap_or_default().to_string_lossy(),
-                );
-            });
+        if self.loading.is_none() {
+            self.shell.switcher.show(ctx, &self.catalog.items, &mut cmd);
         }
+        self.loading_dialog(ctx);
         if let Some(action) = cmd {
             if matches!(action, Command::ToggleTheme) {
                 if let Err(e) = self.appearance.toggle(ctx) {
@@ -751,6 +449,37 @@ impl Studio {
                 self.command(action);
             }
             ctx.request_repaint();
+        }
+        if !self.shell.switcher.visible() {
+            self.chat_tick(ctx);
+        }
+    }
+    pub(super) fn loading_dialog(&mut self, ctx: &Context) {
+        if let Some(job) = &self.loading {
+            let cancel = egui::Modal::new("reading.gds".into())
+                .show(ctx, |ui| {
+                    ui.set_width((ctx.screen_rect().width() - 56.).clamp(180., 332.));
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("正在校验并加载版图…");
+                    });
+                    let name = job.path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.add(
+                        egui::Label::new(RichText::new(&*name).color(self.appearance.tone(MUTED)))
+                            .truncate(),
+                    )
+                    .on_hover_text(&*name);
+                    job.chat.is_some()
+                        && ui
+                            .button("取消载入")
+                            .on_hover_text("忽略后台读取结果，保留当前画布并取消后续步骤")
+                            .clicked()
+                })
+                .inner;
+            if cancel {
+                self.cancel_chat_load();
+                ctx.request_repaint();
+            }
         }
     }
 }

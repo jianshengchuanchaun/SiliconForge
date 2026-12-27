@@ -156,6 +156,21 @@ fn spef_exact_hierarchy_and_no_wire_length_fallback() {
 }
 
 #[test]
+fn spef_single_quoted_flow_still_requires_local_names_and_no_pin_cap() {
+    let text = SPEF.replace(
+        "\"NAME_SCOPE LOCAL\" \"PIN_CAP NONE\"",
+        "\"PIN_CAP NONE NAME_SCOPE LOCAL\"",
+    );
+    let base = annotated(&[SPEF]).unwrap();
+    let parsed = annotated(&[&text]).unwrap();
+    for metric in ["setup", "hold"] {
+        assert_eq!(parsed[metric]["wns_ns"], base[metric]["wns_ns"]);
+    }
+    assert!(annotated(&[&text.replace("LOCAL", "GLOBAL")]).is_err());
+    assert!(annotated(&[&text.replace("NONE", "INPUT")]).is_err());
+}
+
+#[test]
 fn spef_coupling_requires_two_consistent_views() {
     let half = SPEF
         .replace("d 0.001\n*CONN", "d 0.00125\n*CONN")

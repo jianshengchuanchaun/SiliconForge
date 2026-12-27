@@ -31,17 +31,19 @@ impl Model {
 }
 
 pub(crate) fn client(config: &Config, remote: bool) -> Agent {
+    make_client(config.0.timeout_secs.unwrap_or(120), remote)
+}
+
+pub(crate) fn make_client(timeout_secs: u64, allow_env_proxy: bool) -> Agent {
     Agent::config_builder()
-        .proxy(if remote {
+        .proxy(if allow_env_proxy {
             ureq::Proxy::try_from_env()
         } else {
             None
         })
         .max_redirects(0)
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(
-            config.0.timeout_secs.unwrap_or(120),
-        )))
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
@@ -59,10 +61,22 @@ pub(crate) fn complete(
     limit: u32,
 ) -> Result<(String, Value), String> {
     let key = model.key()?;
+    complete_with_key(client, model, messages, limit, key.as_deref())
+}
+
+/// An interactive session passes a memory-only credential. It must never be
+/// installed into the process environment or used for a different model.
+pub(crate) fn complete_with_key(
+    client: &Agent,
+    model: &Model,
+    messages: Value,
+    limit: u32,
+    key: Option<&str>,
+) -> Result<(String, Value), String> {
     let mut req = client
         .post(&model.endpoint)
         .header("Content-Type", "application/json");
-    if let Some(k) = &key {
+    if let Some(k) = key {
         req = req.header("Authorization", format!("Bearer {k}"));
     }
     let payload = model.payload(messages, limit).to_string();
@@ -117,7 +131,7 @@ pub(crate) fn complete(
         .ok_or("Missing or oversized answer")?
         .to_string();
     if let Some(k) = key {
-        answer = answer.replace(&k, "[redacted]");
+        answer = answer.replace(k, "[redacted]");
     }
     Ok((
         answer,

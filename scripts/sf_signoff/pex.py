@@ -201,22 +201,43 @@ def extraction_inputs(root, data, original, *, plan=False):
     return meta, inputs
 
 
-def xact_commands(level, cpus):
+def xact_commands(level, cpus, *, spef_top=None):
     lvs = ['-lvs', '-hier', '-turbo', str(cpus)]
     xact = ['-xact']
     if level == 'gate':
         lvs.extend(['-hcell', 'cells.txt'])
         xact.extend(['-xcell', 'cells.txt'])
-    return lvs + ['-spice', 'svdb/design.sp'], xact + ['-rcc', '-corner', 'all']
+    # xACT SPEF SOURCENAMES opens svdb/<layout primary>.sp. Writing a
+    # different filename can return exit code zero with xACT errors.
+    spice = 'svdb/design.sp'
+    if spef_top is not None:
+        check(type(spef_top) is str and re.fullmatch(r'[A-Za-z0-9_$][A-Za-z0-9_.$-]{0,127}', spef_top),
+              'Unsupported SPEF primary name')
+        spice = 'svdb/' + spef_top + '.sp'
+    return lvs + ['-spice', spice], xact + ['-rcc', '-corner', 'all']
 
 
-def _check_xact_commands(steps, level):
+def xact_summary(journal, require_errors=False):
+    # In SPEF mode a missing layout reference can still return exit code 0.
+    with journal.open('rb') as stream:
+        stream.seek(max(0,journal.stat().st_size-(1<<20)))
+        tail=stream.read()
+    errors=re.findall(rb'\bxACT Errors\s*=\s*(\d+)\b',tail,re.I)
+    warnings=re.findall(rb'\bxACT Warnings\s*=\s*(\d+)\b',tail,re.I)
+    check(not require_errors or errors, 'Missing xACT SPEF error count')
+    check(not any(int(n) for n in errors),'Extractor reports errors')
+    return sum(int(n) for n in warnings) if warnings else None
+
+
+def _check_xact_commands(steps, level, spef_top=None):
     args = [s.get('args', []) for s in steps]
     check(all(isinstance(a, list) and all(isinstance(x, str) for x in a) for a in args),
           'Invalid extraction arguments')
     if level == 'gate':
         check(len(args[0]) >= 4 and re.fullmatch(r'[1-9][0-9]?', args[0][3]) and int(args[0][3]) <= 64
-              and tuple(args) == xact_commands(level, args[0][3]), 'Gate commands do not match the cell map')
+              and (tuple(args) == xact_commands(level, args[0][3])
+                   or tuple(args) == xact_commands(level, args[0][3], spef_top=spef_top)),
+              'Gate commands do not match the cell map')
     else:
         check(not any(x.lower().startswith(('-hcell', '-xcell')) for a in args for x in a),
               'Gate arguments in a flat extraction')
@@ -236,7 +257,8 @@ def stage_evidence(source, record, netlist):
     check(names[0] == 'lvs' and len({s.casefold() for s in names}) == len(names)
           and (not xact or names == ['lvs', 'xact']), 'Invalid extraction stage sequence')
     if xact:
-        _check_xact_commands(steps, record.get('extraction_level', 'flat'))
+        _check_xact_commands(steps, record.get('extraction_level', 'flat'),
+                             record['binding']['top'] if record['format'] == 'SPEF' else None)
     check(record['log'] == names[-1] + '.log' and record['log_sha256'] == steps[-1].get('log_sha256'),
           'Final log disagrees with extraction step')
     check(record.get('status', 'EXTRACTED') in ('EXTRACTED', 'SUCCESS', 'PASS'),
@@ -377,22 +399,22 @@ def run(db,receipt,out,*,routed=False):
         pins[name]=expected
     pins[record['log']]=record['log_sha256']
     audit=record.get('audit_signed_resistors',False)
-    check(type(audit) is bool and (not audit or (record['engine']=='Calibre xACT' and record['format']=='DSPF')),
-          'Signed inventory requires an explicit xACT DSPF review')
-    if record['engine']=='Calibre xACT':
-        with journal.open('rb') as stream:
-            stream.seek(max(0,journal.stat().st_size-(1<<20)))
-            tail=stream.read()
-        errors=re.findall(rb'\bxACT Errors\s*=\s*(\d+)',tail)
-        warnings=re.findall(rb'\bxACT Warnings\s*=\s*(\d+)',tail)
-        check(not any(int(n) for n in errors),'Extractor reports errors')
-        if warnings:
-            meta['extractor_warnings']=sum(int(n) for n in warnings)
-    values=(parse_netlist(netlist,record['format'],audit_signed=True) if audit
+    mirrors=record.get('audit_mirrored_coupling',False)
+    check(type(audit) is bool and (not audit or (record['engine']=='Calibre xACT' and record['format'] in ('DSPF','SPEF'))),
+          'Signed inventory requires an explicit xACT DSPF or SPEF review')
+    check(type(mirrors) is bool and (not mirrors or (record['engine']=='Calibre xACT' and record['format']=='SPEF')),
+          'Mirror audit requires an explicit xACT SPEF review')
+    if ' '.join(record['engine'].casefold().split())=='calibre xact':
+        warnings=xact_summary(journal,require_errors=record['format']=='SPEF')
+        if warnings is not None:
+            meta['extractor_warnings']=warnings
+    values=(parse_netlist(netlist,record['format'],audit_signed=audit,audit_mirrors=mirrors) if audit or mirrors
             else parse_netlist(netlist,record['format']))
     per_net=values.pop('by_net')
-    check(values['nets']>0 and values['capacitors']>0 and values['resistors']>0
-          and values['capacitance_ff']>0 and values['resistance_ohm']>0, 'Missing RC data')
+    conflicts=bool(values.get('mirrored_conflicts'))
+    check(values['nets']>0 and values['resistors']>0 and values['resistance_ohm']>0
+          and ((mirrors and conflicts and values['raw_capacitor_records']>0)
+               or (values['capacitors']>0 and values['capacitance_ff']>0)), 'Missing RC data')
     check(verified(db)==binding and digest(receipt)==pin, 'Extraction inputs changed during import')
     if routed:
         check(extraction_scope(db,binding,record,routed)==scope, 'Routed extraction inputs changed')
@@ -403,7 +425,7 @@ def run(db,receipt,out,*,routed=False):
     detail=out/'net-rc.json'
     detail.write_text(json.dumps(per_net,sort_keys=True,allow_nan=False),encoding='utf8')
     product=dict(values,**meta,schema='siliconforge.pex.v1',binding=binding,engine=record['engine'],
-                 corner=record['corner'],status=('REVIEW' if values.get('negative_resistors') else 'EXTRACTED'),format=record['format'],receipt_sha256=pin,
+                 corner=record['corner'],status=('REVIEW' if conflicts or values.get('negative_resistors') else 'EXTRACTED'),format=record['format'],receipt_sha256=pin,
                  netlist_sha256=record['netlist_sha256'],log_sha256=record['log_sha256'],
                  technology_sha256=record['technology_sha256'],deck_sha256=record['deck_sha256'],
                  files={detail.name:digest(detail)},human_approval='PENDING',release_allowed=False,

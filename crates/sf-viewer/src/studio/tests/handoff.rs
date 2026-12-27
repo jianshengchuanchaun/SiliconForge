@@ -62,6 +62,7 @@ fn route_from_home_to_new_layout() {
     assert_eq!(s.active.as_ref().unwrap().drc, Some(123));
     click(&mut s, &ctx, "Agent 模式");
     assert!(s.agent);
+    click(&mut s, &ctx, "任务编排");
     click(&mut s, &ctx, "运行全部阶段");
     assert!(s.tasks.busy());
     let start = std::time::Instant::now();

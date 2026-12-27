@@ -1,5 +1,6 @@
 //! Bounded, advisory model sessions. The model never receives an editor or a file path.
 mod config;
+pub mod connection;
 mod geometry;
 mod review;
 pub use geometry::verify_cell;

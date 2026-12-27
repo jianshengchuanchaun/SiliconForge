@@ -36,7 +36,7 @@ impl Kind {
     }
     fn label(self) -> &'static str {
         match self {
-            Self::Formal => "形式等价",
+            Self::Formal => "独立状态映射证明",
             Self::Power => "IR / EM",
             Self::Pex => "受检版寄生",
             Self::Routed => "布线版寄生",
@@ -532,7 +532,15 @@ impl Sidecars {
             self.loading = None;
             self.message.clear();
             self.loaded = None;
-            self.roots = KINDS.map(|k| db.parent().unwrap_or(db).join(k.cmd()));
+            self.roots = KINDS.map(|k| {
+                let root = db.parent().unwrap_or(db);
+                // The independent r4 proof can coexist with a stage proof.
+                if k == Kind::Formal && root.join("formal-r4/manifest.json").is_file() {
+                    root.join("formal-r4")
+                } else {
+                    root.join(k.cmd())
+                }
+            });
         }
         if let Some((job, i, rx)) = &self.running {
             let result = match rx.try_recv() {
@@ -585,16 +593,19 @@ impl Sidecars {
             ui.ctx().request_repaint_after(Duration::from_millis(300))
         }
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if self.open {
-                    "▾ 本地分析"
+            let details = theme::tab(
+                ui,
+                self.open,
+                if self.open {
+                    "收起本地分析"
                 } else {
-                    "▸ 本地分析"
-                })
-                .clicked()
-            {
+                    "展开本地分析"
+                },
+            );
+            if details.clicked() {
                 self.open = !self.open;
             }
+            let palette = theme::palette(ui);
             for (i, kind) in KINDS.iter().enumerate() {
                 let row = self.rows.as_ref().map(|rows| &rows[i]);
                 let running = self
@@ -607,11 +618,16 @@ impl Sidecars {
                     row.map_or("读取中", |r| r.short.as_str())
                 };
                 let color = if row.is_some_and(|r| r.warn) {
-                    colors(ui).1
+                    palette.warn
+                } else if matches!(value, "未运行" | "读取中") {
+                    palette.muted
                 } else {
-                    ui.visuals().text_color()
+                    palette.text
                 };
-                let r = ui.colored_label(color, format!("{}  {value}", kind.label()));
+                let r = ui.colored_label(
+                    color,
+                    egui::RichText::new(format!("{}  {value}", kind.label())).small(),
+                );
                 if let Some(rich) = row {
                     r.on_hover_text(&rich.detail);
                 }

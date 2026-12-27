@@ -1,437 +1,435 @@
+//! Compact editor chrome. The left dock reserves no width when hidden.
+//! The right side stays free for DRC locations even when an object is selected.
 use super::*;
-use egui::{Align, Layout, RichText, Ui, vec2};
+use egui::{Align, Button, Frame, Layout, Margin, RichText, ScrollArea, Ui, vec2};
+#[cfg(test)]
+mod tests;
+mod toolbar;
 
-fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(4.);
-    ui.label(
-        RichText::new(text)
-            .size(11.)
-            .strong()
-            .color(crate::theme::color(ui, MUTED)),
-    );
+#[derive(Clone)]
+struct Dock {
+    navigator: bool,
+    details: bool,
+    document: String,
+    layer_filter: String,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self {
+            navigator: true,
+            details: true,
+            document: String::new(),
+            layer_filter: String::new(),
+        }
+    }
+}
+
+fn rail(ui: &Ui) -> Frame {
+    Frame::NONE
+        .fill(theme::tool_surface(ui))
+        .inner_margin(Margin::symmetric(10, 6))
+}
+
+fn compact(ui: &mut Ui) {
+    ui.visuals_mut().selection.bg_fill = theme::active_fill(ui);
+    ui.spacing_mut().interact_size.y = 22.;
+    ui.spacing_mut().button_padding = vec2(6., 2.);
+    ui.spacing_mut().item_spacing = vec2(4., 2.);
+}
+
+/// Truncated labels and a stable row height keep virtualized scrolling accurate.
+pub(super) fn list_row(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let palette = theme::palette(ui);
+    let color = if selected {
+        palette.accent
+    } else {
+        palette.text
+    };
+    let width = ui.available_width();
+    // Layer rows share the horizontal strip with a checkbox and a swatch.
+    // Keep their aliases aligned with each other just like hierarchy names.
+    let layout = ui.layout().with_main_align(if ui.layout().is_horizontal() {
+        Align::Min
+    } else {
+        Align::Center
+    });
+    ui.scope_builder(egui::UiBuilder::new().layout(layout), |ui| {
+        ui.spacing_mut().button_padding.x = 9.;
+        let inactive = &mut ui.visuals_mut().widgets.inactive;
+        inactive.weak_bg_fill = Color32::TRANSPARENT;
+        inactive.bg_stroke = egui::Stroke::NONE;
+        ui.visuals_mut().selection.stroke = egui::Stroke::NONE;
+        let label = RichText::new(text).monospace().color(color).size(13.);
+        let response = ui.add(
+            Button::new(label)
+                .min_size(vec2(width, 22.))
+                .selected(selected)
+                .corner_radius(5)
+                .truncate(),
+        );
+        if selected {
+            let line = response.rect.shrink2(vec2(3., 4.));
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(line.min, vec2(2., line.height())),
+                1,
+                theme::active_ink(ui),
+            );
+            if response.has_focus() {
+                ui.painter().rect_stroke(
+                    response.rect,
+                    5,
+                    egui::Stroke::new(1.0_f32, palette.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        response.on_hover_text(text)
+    })
+    .inner
 }
 
 fn row(ui: &mut Ui, name: &str, value: impl ToString) {
+    let palette = theme::palette(ui);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).color(crate::theme::color(ui, MUTED)));
+        ui.set_min_height(20.);
+        ui.colored_label(palette.muted, name);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.monospace(value.to_string());
+            let value = value.to_string();
+            ui.add(egui::Label::new(RichText::new(&value).monospace().size(13.)).truncate())
+                .on_hover_text(&value);
         });
     });
 }
 
-fn brand(ui: &mut Ui) -> bool {
-    let (r, _) = ui.allocate_exact_size(vec2(27., 27.), egui::Sense::hover());
-    for i in (0..3).rev() {
-        let center = r.center() + vec2(0., (i as f32 - 1.) * 5.);
-        let c = if i == 0 {
-            crate::theme::color(ui, ACCENT)
-        } else {
-            Color32::from_rgb(46, 131, 134)
-        };
-        ui.painter().add(egui::Shape::convex_polygon(
-            [vec2(0., -6.), vec2(13., 0.), vec2(0., 6.), vec2(-13., 0.)]
-                .map(|d| center + d)
-                .to_vec(),
-            c,
-            egui::Stroke::new(1.0_f32, BG),
-        ));
-    }
-    ui.button(
-        RichText::new("工作台")
-            .strong()
-            .size(15.)
-            .color(crate::theme::color(ui, ACCENT)),
-    )
-    .on_hover_text("返回 SiliconForge Studio  ·  保留当前版图")
-    .clicked()
-}
-
 impl App {
     pub fn panels(&mut self, ctx: &Context) {
+        let state = egui::Id::new("sf.layout.dock");
+        let mut dock = ctx
+            .data_mut(|d| d.get_temp::<Dock>(state))
+            .unwrap_or_default();
+        if dock.document != self.name {
+            dock.document.clone_from(&self.name);
+            dock.layer_filter.clear();
+        }
+        let dark = ctx.style().visuals.dark_mode;
+        let surface = if dark {
+            ctx.style().visuals.panel_fill
+        } else {
+            theme::SHELL_TOP
+        };
+        let bar = Frame::NONE
+            .fill(surface)
+            .inner_margin(Margin::symmetric(10, 0));
         egui::TopBottomPanel::top("toolbar")
-            .exact_height(104.)
+            .exact_height(65.)
+            .frame(bar)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(43.);
-                    ui.add_space(4.);
-                    if brand(ui) {
-                        self.go_home = true;
-                    }
-                    ui.add_space(6.);
-                    if ui.button("New").clicked() && self.can_discard() {
-                        self.replace_doc(Self::from_doc(
-                            Editor::blank().into_document(),
-                            "untitled.gds".into(),
-                        ));
-                    }
-                    if ui
-                        .button("Open…")
-                        .on_hover_text("Ctrl+O or drop a GDSII file")
-                        .clicked()
-                    {
-                        self.open();
-                    }
-                    if ui
-                        .button("Save copy…")
-                        .on_hover_text("Ctrl+S · New file only")
-                        .clicked()
-                    {
-                        self.save();
-                    }
-                    if ui.button("Demo").clicked() && self.can_discard() {
-                        self.replace_doc(Self::demo());
-                    }
-                    ui.toggle_value(
-                        &mut self.assistant.open,
-                        RichText::new("AI")
-                            .strong()
-                            .color(crate::theme::color(ui, ACCENT)),
-                    )
-                    .on_hover_text("Model routing and discussion");
-                    ui.toggle_value(&mut self.digital.open, "Backend")
-                        .on_hover_text("Design database, RTL synthesis, placement and routing");
-                    let busy = self.pdk.busy();
-                    ui.toggle_value(&mut self.pdk.open, if busy { "PDK …" } else { "PDK" })
-                        .on_hover_text("Load process kit · Calibre DRC / LVS");
-                    ui.toggle_value(&mut self.review.open, "Review")
-                        .on_hover_text(
-                            "Inspect local DRC and LVS reports and record a human decision",
-                        );
-                    ui.separator();
-                    if ui
-                        .add_enabled(self.editor.can_undo(), egui::Button::new("Undo"))
-                        .on_hover_text("Ctrl+Z")
-                        .clicked()
-                    {
-                        self.undo();
-                    }
-                    if ui
-                        .add_enabled(self.editor.can_redo(), egui::Button::new("Redo"))
-                        .on_hover_text("Ctrl+Y")
-                        .clicked()
-                    {
-                        self.redo();
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(6.);
-                        ui.label(
-                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                .color(crate::theme::color(ui, MUTED)),
-                        );
-                        ui.separator();
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "{}{}",
-                                    if self.dirty { "* " } else { "" },
-                                    self.name
-                                ))
-                                .color(crate::theme::color(ui, ACCENT)),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.set_height(35.);
-                    for (tool, name, help) in [
-                        (
-                            Tool::Select,
-                            "Select",
-                            "V · Click geometry or double-click to enter a child cell",
-                        ),
-                        (Tool::Pan, "Pan", "H · Drag the canvas"),
-                        (Tool::Ruler, "Ruler", "R · Two points to measure"),
-                        (Tool::Box, "Box", "B · Two corners on active layer"),
-                        (
-                            Tool::Move,
-                            "Move",
-                            "M · Move selected object from anchor to destination",
-                        ),
-                    ] {
-                        if ui
-                            .selectable_label(self.tool == tool, name)
-                            .on_hover_text(help)
-                            .clicked()
-                        {
-                            self.set_tool(tool);
-                        }
-                    }
-                    if ui
-                        .add_enabled(self.selected.is_some(), egui::Button::new("Delete"))
-                        .on_hover_text("Delete selected local object")
-                        .clicked()
-                    {
-                        self.delete();
-                    }
-                    ui.separator();
-                    if ui
-                        .button("Fit")
-                        .on_hover_text("F · Fit active cell")
-                        .clicked()
-                    {
-                        self.fit = true;
-                    }
-                    if ui
-                        .add_enabled(!self.history.is_empty(), egui::Button::new("Back"))
-                        .on_hover_text("Backspace · previous cell and zoom")
-                        .clicked()
-                    {
-                        self.back();
-                    }
-                    ui.checkbox(&mut self.grid, "Grid");
-                    ui.label("Snap");
-                    ui.add(
-                        egui::DragValue::new(&mut self.snap)
-                            .range(1..=1_000_000)
-                            .suffix(" DBU"),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(6.);
-                        ui.colored_label(
-                            crate::theme::color(ui, ACCENT),
-                            format!("{} / {}", self.layer.0, self.layer.1),
-                        );
-                        ui.colored_label(crate::theme::color(ui, MUTED), "Draw layer");
-                    });
-                });
-                ui.add_space(3.);
+                compact(ui);
+                ui.spacing_mut().item_spacing.y = 0.;
+                self.file_bar(ui);
+                let rect = ui.available_rect_before_wrap();
+                if !dark {
+                    ui.painter()
+                        .rect_filled(rect.expand2(vec2(10., 0.)), 0, theme::palette(ui).bg);
+                }
+                ui.painter().hline(
+                    rect.expand2(vec2(10., 0.)).x_range(),
+                    rect.top(),
+                    egui::Stroke::new(1.0_f32, theme::palette(ui).border),
+                );
+                ui.add_space(1.);
+                self.tool_bar(ui, &mut dock);
             });
-
         egui::TopBottomPanel::bottom("status")
-            .exact_height(33.)
+            .exact_height(24.)
+            .frame(bar)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_height(26.);
-                    ui.monospace(format!(
-                        "X {:>9.4}   Y {:>9.4} µm",
-                        self.position.x as f64 * self.um(),
-                        self.position.y as f64 * self.um()
-                    ));
-                    ui.separator();
-                    if self.limited {
-                        ui.colored_label(
-                            crate::theme::color(ui, Color32::LIGHT_YELLOW),
-                            "Preview limit reached · Zoom in",
-                        );
-                    } else if let Some(status) = self.large.status() {
-                        ui.colored_label(crate::theme::color(ui, ACCENT), status);
-                    } else {
-                        let summary = self.editor.document().summaries()[&self.cell];
-                        let total = summary
-                            .occurrences
-                            .saturating_add(summary.polygon_occurrences)
-                            .saturating_add(summary.path_occurrences)
-                            .saturating_add(summary.text_occurrences);
-                        ui.colored_label(
-                            crate::theme::color(ui, MUTED),
-                            format!("{total} objects"),
-                        );
-                    }
-                    ui.separator();
-                    let help = if !self.notice.is_empty() {
-                        self.notice.as_str()
-                    } else {
-                        match self.tool {
-                            Tool::Select => {
-                                "Wheel to zoom   ·   Middle/right drag to pan   ·   F to fit"
-                            }
-                            Tool::Pan => "Drag to pan   ·   Esc to select",
-                            Tool::Ruler => "Pick two points   ·   Esc to clear",
-                            Tool::Move => {
-                                "Select an object, then pick a destination   ·   Esc to cancel"
-                            }
-                            Tool::Box => "Pick two corners   ·   Esc to cancel",
-                        }
-                    };
-                    ui.add(egui::Label::new(help).truncate())
-                        .on_hover_text(help);
-                });
+                compact(ui);
+                self.status_bar(ui);
             });
 
-        egui::SidePanel::left("sidebar")
-            .default_width(232.)
-            .width_range(190.0..=350.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("inspector")
-                    .show(ui, |ui| {
-                        ui.add_space(7.);
-                        heading(ui, "CELL HIERARCHY");
-                        if let Some(id) = self.browser.show(ui, self.editor.document(), &self.cell)
-                        {
-                            self.focus(id);
+        if dock.navigator || dock.details {
+            let max = (ctx.available_rect().width() * 0.34).clamp(210., 396.);
+            egui::SidePanel::left("sidebar")
+                .default_width(244.)
+                .width_range(204.0..=max)
+                .frame(Frame::NONE.fill(surface))
+                .show(ctx, |ui| {
+                    compact(ui);
+                    let h = ui.available_height();
+                    if dock.navigator {
+                        egui::TopBottomPanel::top("layout.cells")
+                            .resizable(true)
+                            .default_height(h * 0.34)
+                            .height_range(
+                                120.0..=(h * if dock.details { 0.43 } else { 0.72 }).max(120.),
+                            )
+                            .frame(rail(ui))
+                            .show_inside(ui, |ui| {
+                                if let Some(id) =
+                                    self.browser.show(ui, self.editor.document(), &self.cell)
+                                {
+                                    self.focus(id);
+                                }
+                            });
+                    }
+                    if dock.details {
+                        let detail_frame = rail(ui).fill(theme::palette(ui).bg);
+                        let props = |ui: &mut Ui| {
+                            let salt = format!("{}:{:?}", self.cell.0, self.selected);
+                            ScrollArea::vertical()
+                                .id_salt(("properties", salt))
+                                .min_scrolled_height(0.)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| self.inspector(ui));
+                        };
+                        if dock.navigator {
+                            let max_h = (ui.available_height() - 132.).max(84.);
+                            egui::TopBottomPanel::bottom("layout.details")
+                                .resizable(true)
+                                .default_height(168.)
+                                .height_range(84.0..=max_h)
+                                .frame(detail_frame)
+                                .show_inside(ui, props);
+                        } else {
+                            detail_frame.show(ui, props);
                         }
-                        ui.add_space(4.);
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            heading(ui, "LAYERS");
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .small_button("+")
-                                    .on_hover_text("Add drawing layer")
-                                    .clicked()
-                                {
-                                    self.candidate = (
-                                        self.layers
-                                            .keys()
-                                            .map(|k| k.0)
-                                            .max()
-                                            .unwrap_or(0)
-                                            .saturating_add(1),
-                                        0,
-                                    );
-                                    self.layer_popup = true;
-                                }
-                                if ui.small_button("All").clicked() {
-                                    for s in self.layers.values_mut() {
-                                        s.visible = true;
-                                    }
-                                }
-                                if ui.small_button("Solo").clicked() {
-                                    for (k, s) in &mut self.layers {
-                                        s.visible = *k == self.layer;
-                                    }
-                                }
-                            });
-                        });
-                        let matched = self.pdk.matches_layout(self.source_sha256.as_deref());
-                        egui::ScrollArea::vertical()
-                            .id_salt("layers")
-                            .max_height(246.)
-                            .show_rows(ui, 26., self.layers.len(), |ui, range| {
-                                for (key, s) in
-                                    self.layers.iter_mut().skip(range.start).take(range.len())
-                                {
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(&mut s.visible, "").on_hover_text("Show layer");
-                                        let mut swatch =
-                                            crate::theme::layer(s.color, ui.visuals().dark_mode);
-                                        if ui.color_edit_button_srgba(&mut swatch).changed() {
-                                            s.color = swatch;
-                                        }
-                                        let alias = if matched {
-                                            self.pdk.layer_label(*key)
-                                        } else {
-                                            None
-                                        };
-                                        let label = if let Some(name) = alias {
-                                            format!("{name}  {}/{}", key.0, key.1)
-                                        } else {
-                                            format!("{:>3} / {:<3}", key.0, key.1)
-                                        };
-                                        if ui
-                                            .selectable_label(
-                                                *key == self.layer,
-                                                RichText::new(label).monospace(),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.layer = *key;
-                                            s.visible = true;
-                                        }
-                                        if *key == self.layer && !matched {
-                                            ui.colored_label(
-                                                crate::theme::color(ui, ACCENT),
-                                                "Edit",
-                                            );
-                                        }
-                                    });
-                                }
-                            });
-                        ui.add_space(5.);
-                        ui.separator();
-                        self.inspector(ui);
-                    });
-            });
+                    }
+                    if dock.navigator {
+                        rail(ui).show(ui, |ui| self.layer_list(ui, &mut dock.layer_filter));
+                    }
+                });
+        }
         if self.layer_popup {
             let mut open = true;
-            egui::Window::new("Drawing layer")
+            egui::Window::new("新增绘制层")
                 .open(&mut open)
                 .resizable(false)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Layer");
+                        ui.label("图层");
                         ui.add(egui::DragValue::new(&mut self.candidate.0));
-                        ui.label("Datatype");
+                        ui.label("数据类型");
                         ui.add(egui::DragValue::new(&mut self.candidate.1));
                     });
-                    if ui.button("Use layer").clicked() {
+                    ui.add_space(4.);
+                    if ui.add(theme::primary(ui, "使用图层并绘制矩形")).clicked() {
                         let color = style(self.layers.len());
                         self.layer = self.candidate;
                         self.layers.entry(self.layer).or_insert(color).visible = true;
+                        dock.layer_filter.clear();
                         self.layer_popup = false;
                         self.set_tool(Tool::Box);
                     }
                 });
             self.layer_popup &= open;
         }
+        ctx.data_mut(|d| d.insert_temp(state, dock));
+    }
+
+    fn layer_list(&mut self, ui: &mut Ui, filter: &mut String) {
+        let colors = theme::palette(ui);
+        ui.horizontal(|ui| {
+            theme::section(ui, "图层");
+            if ui.available_width() > 164. || self.layers.len() < 1000 {
+                theme::count_badge(ui, self.layers.len()).on_hover_text("全部图层数量，含隐藏图层");
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("＋").on_hover_text("新增绘制层").clicked() {
+                    self.candidate = (
+                        self.layers
+                            .keys()
+                            .map(|k| k.0)
+                            .max()
+                            .unwrap_or(0)
+                            .saturating_add(1),
+                        0,
+                    );
+                    self.layer_popup = true;
+                }
+                if ui.button("全显").on_hover_text("显示全部图层").clicked() {
+                    for s in self.layers.values_mut() {
+                        s.visible = true;
+                    }
+                }
+                if ui
+                    .button("独显")
+                    .on_hover_text("只显示当前绘制层")
+                    .clicked()
+                {
+                    for (k, s) in &mut self.layers {
+                        s.visible = *k == self.layer;
+                    }
+                }
+            });
+        });
+        let matched = self.pdk.matches_layout(self.source_sha256.as_deref());
+        let query = ui.add(
+            egui::TextEdit::singleline(filter)
+                .hint_text(if matched {
+                    "按层名或层号筛选"
+                } else {
+                    "按层号筛选，如 16/0"
+                })
+                .desired_width(f32::INFINITY),
+        );
+        let needle = filter.trim().to_lowercase();
+        let label = |key: Layer| {
+            if matched && let Some(alias) = self.pdk.layer_label(key) {
+                format!("{alias}  {}/{}", key.0, key.1)
+            } else {
+                format!("{}/{}", key.0, key.1)
+            }
+        };
+        // Only compute off-screen labels for an explicit filter.
+        let results = (!needle.is_empty()).then(|| {
+            self.layers
+                .keys()
+                .copied()
+                .filter(|k| label(*k).to_lowercase().contains(&needle))
+                .collect::<Vec<_>>()
+        });
+        let n = results.as_ref().map_or(self.layers.len(), Vec::len);
+        if n == 0 {
+            ui.colored_label(colors.muted, "没有匹配的图层");
+            return;
+        }
+        let mut scroll = ScrollArea::vertical()
+            .id_salt("layers")
+            .min_scrolled_height(0.)
+            .auto_shrink([false, false]);
+        if query.changed() {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show_rows(ui, 22., n, |ui, range| {
+            let keys: Vec<_> = if let Some(keys) = &results {
+                keys[range].to_vec()
+            } else {
+                self.layers
+                    .keys()
+                    .skip(range.start)
+                    .take(range.len())
+                    .copied()
+                    .collect()
+            };
+            for key in keys {
+                let s = self.layers.get_mut(&key).expect("known layer");
+                ui.push_id(key, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut s.visible, "")
+                            .on_hover_text("切换图层可见性");
+                        let mut swatch = theme::layer(s.color, ui.visuals().dark_mode);
+                        ui.spacing_mut().interact_size.x = 30.;
+                        if ui
+                            .color_edit_button_srgba(&mut swatch)
+                            .on_hover_text("更改显示颜色")
+                            .changed()
+                        {
+                            s.color = swatch;
+                        }
+                        if list_row(ui, &label(key), key == self.layer).clicked() {
+                            self.layer = key;
+                            s.visible = true;
+                        }
+                    });
+                });
+            }
+        });
     }
 
     fn inspector(&mut self, ui: &mut Ui) {
+        let palette = theme::palette(ui);
         let doc = self.editor.document();
         let c = &doc.layout().cells[&self.cell];
         if let Some(key) = self.selected {
-            heading(ui, "SELECTION");
-            ui.colored_label(crate::theme::color(ui, ACCENT), format!("{key:?}"));
             let mut child = None;
+            ui.horizontal(|ui| {
+                theme::section(ui, "选中对象");
+                let (name, i) = match key {
+                    Element::Rectangle(i) => ("矩形", i),
+                    Element::Polygon(i) => ("多边形", i),
+                    Element::Path(i) => ("路径", i),
+                    Element::Text(i) => ("文本", i),
+                    Element::Instance(i) => ("实例", i),
+                };
+                ui.colored_label(palette.accent, format!("{name}  #{i}"));
+            });
             match key {
                 Element::Rectangle(i) => {
                     let s = &c.shapes[i];
                     let r = s.rect;
-                    row(ui, "Layer", format!("{}/{}", s.layer, s.datatype));
-                    row(ui, "Width", format!("{} DBU", r.max.x - r.min.x));
-                    row(ui, "Height", format!("{} DBU", r.max.y - r.min.y));
+                    row(ui, "图层", format!("{}/{}", s.layer, s.datatype));
+                    row(ui, "宽度", format!("{} DBU", r.max.x - r.min.x));
+                    row(ui, "高度", format!("{} DBU", r.max.y - r.min.y));
+                    row(ui, "左下角", format!("{}, {} DBU", r.min.x, r.min.y));
                 }
-                Element::Polygon(i) => row(ui, "Vertices", c.polygons[i].vertices.len()),
-                Element::Path(i) => row(
-                    ui,
-                    "Width",
-                    format!("{} DBU", c.paths[i].width.unwrap_or(0)),
-                ),
+                Element::Polygon(i) => {
+                    let poly = &c.polygons[i];
+                    row(ui, "图层", format!("{}/{}", poly.layer, poly.datatype));
+                    row(ui, "顶点", poly.vertices.len());
+                }
+                Element::Path(i) => {
+                    let path = &c.paths[i];
+                    row(ui, "图层", format!("{}/{}", path.layer, path.datatype));
+                    row(ui, "宽度", format!("{} DBU", path.width.unwrap_or(0)));
+                    row(ui, "节点", path.points.len());
+                }
                 Element::Text(i) => {
-                    ui.label(&c.texts[i].string);
+                    let text = &c.texts[i];
+                    row(ui, "图层", format!("{}/{}", text.layer, text.text_type));
+                    row(ui, "文本", &text.string);
                 }
                 Element::Instance(i) => {
                     let inst = &c.instances[i];
-                    row(ui, "Master", &inst.target.0);
+                    row(ui, "引用单元", &inst.target.0);
                     if let Some(a) = inst.array {
-                        row(ui, "Array", format!("{} × {}", a.columns, a.rows));
+                        row(ui, "阵列", format!("{} × {}", a.columns, a.rows));
                     }
                     row(
                         ui,
-                        "Angle",
+                        "旋转",
                         format!("{:.2}°", inst.transform.unwrap_or_default().degrees()),
                     );
                     if inst.transform.unwrap_or_default().reflected {
-                        row(ui, "Mirror", "X");
+                        row(ui, "镜像", "X");
                     }
-                    if ui.button("Enter cell").clicked() {
+                    if ui
+                        .button("进入子单元")
+                        .on_hover_text("Enter  ·  进入实例的源单元")
+                        .clicked()
+                    {
                         child = Some(inst.target.clone());
                     }
                 }
             }
             for (attr, value) in doc.properties(&self.cell, key) {
-                row(ui, &format!("Attr {attr}"), value);
+                row(ui, &format!("属性 {attr}"), value);
             }
             if let Some(id) = child {
                 self.focus(id);
             }
         } else {
-            heading(ui, "ACTIVE CELL");
-            ui.colored_label(crate::theme::color(ui, ACCENT), &self.cell.0);
+            theme::section(ui, "当前单元");
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&self.cell.0)
+                        .monospace()
+                        .color(palette.accent),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&self.cell.0);
             let s = doc.summaries()[&self.cell];
-            row(ui, "Rectangles", s.occurrences);
-            row(ui, "Polygons", s.polygon_occurrences);
-            row(ui, "Paths", s.path_occurrences);
-            row(ui, "Labels", s.text_occurrences);
-            row(ui, "DBU", format!("{:.3} nm", self.um() * 1000.));
+            row(ui, "矩形", crate::studio::count(s.occurrences));
+            row(ui, "多边形", crate::studio::count(s.polygon_occurrences));
+            row(ui, "路径", crate::studio::count(s.path_occurrences));
+            row(ui, "文本", crate::studio::count(s.text_occurrences));
+            row(ui, "1 DBU", format!("{:.3} nm", self.um() * 1000.));
             if s.bbox_estimated {
-                ui.colored_label(crate::theme::color(ui, MUTED), "Estimated bounds");
+                ui.colored_label(palette.muted, "边界为估算值");
             }
         }
     }

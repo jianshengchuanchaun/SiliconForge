@@ -4,6 +4,7 @@ mod module_erc;
 mod preview;
 
 use super::{ACCENT, App, MUTED, egui, sha256::digest};
+use crate::theme;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -565,16 +566,12 @@ impl Run {
                 for (kind, title) in [("drc", "DRC"), ("lvs", "LVS"), ("erc", "ERC")] {
                     let status = row[kind]["status"].as_str().unwrap_or("UNKNOWN");
                     let count = row[kind]["count"].as_u64();
-                    let (color, background) = match (status, count) {
-                        ("PASS", Some(0)) => (ACCENT, egui::Color32::from_rgb(16, 61, 61)),
-                        ("FAIL", _) => (
-                            egui::Color32::from_rgb(255, 184, 165),
-                            egui::Color32::from_rgb(79, 41, 42),
-                        ),
-                        _ => (
-                            egui::Color32::LIGHT_GRAY,
-                            egui::Color32::from_rgb(46, 56, 72),
-                        ),
+                    let palette = crate::theme::palette(ui);
+                    let background = palette.raised;
+                    let color = match (status, count) {
+                        ("PASS", Some(0)) => palette.good,
+                        ("FAIL", _) => palette.bad,
+                        _ => palette.muted,
                     };
                     let number = count.map_or_else(String::new, |n| format!("  ·  {n}"));
                     egui::Frame::new()
@@ -1057,14 +1054,11 @@ impl Review {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.strong(kind);
-            ui.colored_label(
-                crate::theme::color(ui, egui::Color32::LIGHT_YELLOW),
-                "No linked result",
-            );
-            if ui.button("Open report…").clicked()
+            theme::section(ui, kind);
+            ui.colored_label(theme::palette(ui).warn, "尚未关联结果");
+            if ui.button("打开报告…").clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .set_title(format!("Open {kind} text report"))
+                    .set_title(format!("打开 {kind} 文本报告"))
                     .pick_file()
             {
                 self.decision = None;
@@ -1073,7 +1067,7 @@ impl Review {
                     .map_err(|e| self.message = e.into())
                     .ok();
             }
-            if self.reports[index].is_some() && ui.button("Remove").clicked() {
+            if self.reports[index].is_some() && ui.button("移除").clicked() {
                 self.reports[index] = None;
                 self.decision = None;
                 self.message.clear();
@@ -1082,7 +1076,7 @@ impl Review {
         if let Some(report) = &self.reports[index] {
             ui.colored_label(
                 crate::theme::color(ui, MUTED),
-                format!("{} · Unverified association", report.name),
+                format!("{} · 报告与当前设计的关联尚未核实", report.name),
             );
             report.show(ui, kind, true);
         }
@@ -1374,44 +1368,55 @@ impl App {
         if !open {
             return;
         }
-        egui::Window::new("Human review")
+        theme::tool_window(ctx, "Human review", "人工复核")
             .open(&mut open)
-            .default_size([640., 530.])
+            .default_size([
+                640.,
+                if self.review.run.is_some() {
+                    530.
+                } else {
+                    380.
+                },
+            ])
             .vscroll(true)
             .show(ctx, |ui| self.review_contents(ui));
         self.review.open &= open;
     }
 
     fn review_contents(&mut self, ui: &mut egui::Ui) {
-        ui.colored_label(
-            crate::theme::color(ui, ACCENT),
-            format!("{}  /  {}", self.editor.document().name(), self.cell.0),
-        );
-        ui.label(format!(
-            "{}{}",
-            self.name,
-            if self.dirty { " · Unsaved edits" } else { "" }
-        ));
-        ui.small("Open PDK to run checks. Text limit 1 MiB · Verified run reports up to 64 MiB.");
         ui.horizontal_wrapped(|ui| {
-            if ui.button("PDK & run checks…").clicked() {
+            theme::section(ui, self.editor.document().name());
+            ui.colored_label(theme::palette(ui).muted, "/");
+            let cell = ui.colored_label(crate::theme::color(ui, ACCENT), &self.cell.0);
+            theme::active_line(ui, cell.rect.expand2(egui::vec2(0., 3.)));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(theme::palette(ui).muted, &self.name);
+            if self.dirty {
+                ui.colored_label(theme::palette(ui).warn, "有未保存的修改");
+            }
+        });
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("工艺库与物理验证…").clicked() {
                 self.pdk.open = true;
                 self.review.open = false;
             }
-            if ui.button("Open run…").clicked()
+            if ui.add(theme::primary(ui, "打开运行记录…")).clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Agent run", &["json"])
+                    .add_filter("Agent 运行记录", &["json"])
                     .pick_file()
             {
                 self.open_run(&path);
             }
-            if self.review.run.is_some() && ui.button("Close run").clicked() {
+            if self.review.run.is_some() && ui.button("关闭记录").clicked() {
                 self.review = Review {
                     open: true,
                     ..Review::default()
                 };
             }
         });
+        ui.small("可在工艺库中运行检查。手动导入的文本报告限 1 MiB，经核验的运行报告限 64 MiB。");
         if self.review.run.is_none()
             && let Some(path) = self.matching_checks(ui)
         {
@@ -1436,24 +1441,29 @@ impl App {
             if run.summary["cell"] != self.cell.0 {
                 ui.colored_label(
                     crate::theme::color(ui, egui::Color32::LIGHT_YELLOW),
-                    "The run is for a different cell in this library.",
+                    "这份运行记录对应同一设计库中的另一个单元。",
                 );
             }
         }
         ui.separator();
+        if self.review.run.is_none() {
+            theme::section(ui, "本地报告");
+        }
         self.review.report_row(ui, 0, "DRC");
         self.review.report_row(ui, 1, "LVS");
         ui.separator();
-        ui.strong("Decision for the current design");
-        ui.label("This records the next step only. Signoff and release remain blocked.");
+        theme::section(ui, "复核决定");
+        ui.label("这里只记录下一步操作，签核与发布仍受限。");
         if selected > 0 {
-            ui.colored_label(crate::theme::color(ui,egui::Color32::LIGHT_YELLOW),
-                format!("Waiver candidates pending review · {selected}. Include the reason below. No waivers are applied."));
+            ui.colored_label(
+                crate::theme::color(ui, egui::Color32::LIGHT_YELLOW),
+                format!("待复核的豁免候选共 {selected} 项，请在下方填写原因。尚未应用任何豁免。"),
+            );
         }
         ui.horizontal_wrapped(|ui| {
             for (label, code) in [
-                ("Approve next check", "APPROVE_NEXT_CHECK"),
-                ("Request changes", "REQUEST_CHANGES"),
+                ("同意下一轮检查", "APPROVE_NEXT_CHECK"),
+                ("要求修改", "REQUEST_CHANGES"),
             ] {
                 if ui
                     .radio_value(&mut self.review.decision, Some(code), label)
@@ -1470,9 +1480,9 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .hint_text(if selected > 0 {
-                        "Reason for these candidates (required)"
+                        "请填写豁免候选的理由（必填）"
                     } else {
-                        "Optional review notes"
+                        "复核备注（可选）"
                     }),
             )
             .changed()
@@ -1483,8 +1493,9 @@ impl App {
             .add_enabled(
                 self.review.decision.is_some()
                     && (selected == 0 || !self.review.notes.trim().is_empty()),
-                egui::Button::new("Export review…"),
+                egui::Button::new("导出复核记录…"),
             )
+            .on_disabled_hover_text("请选择复核决定。如有豁免候选，还需填写理由。")
             .clicked()
             && let Some(mut path) = rfd::FileDialog::new()
                 .add_filter("JSON", &["json"])
@@ -1495,7 +1506,7 @@ impl App {
                 path.set_extension("json");
             }
             self.review.message = match self.export_review(&path) {
-                Ok(()) => "Review exported locally.".into(),
+                Ok(()) => "复核记录已导出到本机。".into(),
                 Err(e) => e,
             };
         }

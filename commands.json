@@ -1,19 +1,45 @@
 {
-  "version": "0.19.0",
+  "version": "0.25.0",
   "executable": "siliconforge",
   "commands": [
     {
-      "name": "feedback",
+      "name": "agent",
       "args": [
-        {"name":"operation","type":"enum","values":["inspect","compare","auto","repair"]}
+        {"name":"operation","type":"enum","values":["plan","probe","run"]}
       ],
       "usage": [
+        "agent plan TASK",
+        "agent probe CODEX",
+        "agent run PROJECT_OR_CANDIDATE_DB NEW_DIR TASK [--codex EXE] [--qwen-server EXE --qwen-weights GGUF] [--reference TRUSTED_DB]"
+      ],
+      "returns": {
+        "plan": ["plan", "ballot"],
+        "probe": {"engine":"codex-app-server","model_turns":0},
+        "run": {"schema":"siliconforge.agent-run.v1","human_approval":"PENDING","physical":"NOT_RUN"},
+        "release_allowed": false
+      },
+      "example": "siliconforge agent plan \"RTL to GDS, run STA and verification for 32 cycles\"",
+      "notes": [
+        "Quote the task as one argument. Preview the plan locally before running into a new directory.",
+        "Run uses a local controller by default. Probe and --codex require a trusted local Codex executable for MCP tool calls. Qwen review requires both local options.",
+        "Trusted-reference repair uses a candidate database and --reference with the native controller. Physical checks require separate authorization."
+      ]
+    },
+    {
+      "name": "feedback",
+      "args": [
+        {"name":"operation","type":"enum","values":["inspect","compare","auto","repair","hold","eco","hold-review"]}
+      ],
+      "usage": [
+        "feedback eco TRIAL NEW_DIR TARGET_PS ADAPTER.py SHA256 --authorize-verify [--jobs 1|2|3]",
+        "feedback hold TRIAL NEW_DIR TARGET_PS ADAPTER.py SHA256 --authorize-verify [--jobs 1|2|3]",
+        "feedback hold-review TRIAL EXISTING_DIR",
         "feedback inspect TRIAL NEW.json [--plan PLAN.json]",
         "feedback compare TRIAL CANDIDATE NEW.json [--plan PLAN.json]",
         "feedback auto TRIAL NEW_DIR CANDIDATES ADAPTER.py SHA256 --authorize-verify",
         "feedback repair TRIAL PLAN.json NEW_DIR ADAPTER.py SHA256 --authorize-verify"
       ],
-      "returns": {"schema":"siliconforge.verification-feedback.v1","release_allowed":false,"waivers_applied":0},
+      "returns": {"schema":"siliconforge.verification-feedback.v1","hold_schema":"siliconforge.hold-loop.v1","release_allowed":false,"waivers_applied":0},
       "example": "siliconforge feedback inspect run/trial-0 review.json"
     },
     {
@@ -284,7 +310,7 @@
       "returns": "JSON-RPC 2.0 stream",
       "database_mode": {
         "args": "--design-db DB [--allow-step PHASE ACTOR | --allow-analysis KIND INPUT SHA256 NEW_DIR]",
-        "analysis": "run_analysis runs one pinned local equiv-synth, equiv-route, simulate-gate, formal, power, hold-eco, power-eco, access-eco, pex or pex-routed import at expected_head. The host selects the new directory. No remote execution.",
+        "analysis": "run_analysis runs one pinned local verify-suite, four-gate, simulate-sdf, equiv-synth, equiv-route, simulate-gate, formal, power, hold-eco, power-eco, access-eco, pex or pex-routed import at expected_head. The host selects the new directory. No remote execution.",
         "read_only": ["design_status","query_object","list_modules","diff_revision"],
         "write": "run_module requires an explicit single phase grant and expected_head",
         "phases": ["synth","place","route","stream","sta"],
@@ -476,16 +502,31 @@
     {
       "name": "db",
       "args": [
-        {"name":"operation","type":"enum","values":["init","build","explore","tune","tune-hold","tune-timing","check-rtl","simulate-rtl","simulate-gate","equiv-synth","equiv-route","formal","power","pex","pex-routed","hold-eco","power-eco","access-eco","postfill","tune-postfill","modules","status","step","query","changes","verify"]}
+        {"name":"operation","type":"enum","values":["init","build","explore","tune","tune-hold","tune-timing","preview-hold","plan-hold","preview-eco","plan-eco","mcmm","layout-diff","backannotate-mcmm","path-trace","check-rtl","testbench","four-rtl","four-gate","verify-suite","simulate-sdf","localize","repair-logic","simulate-rtl","simulate-gate","equiv-synth","equiv-route","formal","power","pex","pex-routed","hold-eco","power-eco","access-eco","postfill","tune-postfill","modules","status","step","query","changes","verify"]}
       ],
       "usage": [
         "db init PROJECT.json NEW_DB",
         "db build PROJECT.json NEW_DIR",
         "db explore NEW_DIR PROJECT.json [PROJECT.json ...]",
         "db tune DB NEW_DIR NET_BUDGET",
+        "db path-trace DB REVISION_SHA256 GDS_SHA256 pre|post hold|setup [CORNER]",
+        "db preview-eco VERIFIED_DB TARGET_PS",
+        "db plan-eco VERIFIED_DB NEW_DIR TARGET_PS",
+        "db mcmm DB HOLD_PS SETUP_NS [ALTERNATE_SDC SHA256]",
+        "db layout-diff BASE_DB BASE_HEAD BASE_GDS_SHA256 NEW_DB NEW_HEAD NEW_GDS_SHA256",
+        "db backannotate-mcmm DB PLAN OUT HOLD_PS SETUP_NS",
+        "db preview-hold VERIFIED_DB TARGET_PS",
+        "db plan-hold VERIFIED_DB NEW_DIR TARGET_PS",
         "db tune-hold DB NEW_DIR PORT_BUDGET",
         "db tune-timing DB NEW_DIR CANDIDATES",
         "db check-rtl SOURCE.v",
+        "db testbench SOURCE.v NEW_DIR [--top NAME] [--cycles N | --vectors FILE]",
+        "db four-rtl SOURCE.v NEW_DIR [--top NAME] [--cycles N | --vectors FILE]",
+        "db four-gate DB NEW_DIR [--cycles N | --vectors FILE]",
+        "db simulate-sdf DB NEW_DIR [--sdf FILE] [--corner NAME] [--cycles N | --vectors FILE]",
+        "db verify-suite DB NEW_DIR [--cycles N | --vectors FILE] [--sdf FILE] [--corner NAME] [--map FILE]",
+        "db localize DB NEW_DIR --proof PROOF_DIR",
+        "db repair-logic DB NEW_DIR (--reference CLEAN_DB | --fault wrong-gate|swap-outputs|missing-via)",
         "db simulate-rtl SOURCE.v NEW_DIR [--top NAME] [--cycles N | --vectors FILE.json]",
         "db simulate-gate DB NEW_DIR [--cycles N | --vectors FILE.json]",
         "db equiv-synth DB NEW_DIR [--map STATE_MAP.json]",

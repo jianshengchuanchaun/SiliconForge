@@ -14,7 +14,7 @@ MAX_GATE = 32 << 20
 MAX_BITS = 8192
 
 
-def validate_source(data, limit=MAX_RTL):
+def validate_source(data, limit=MAX_RTL, *, four=False):
     """Only feed isolated, self-contained synthesizable text to Yosys."""
     require(0 < len(data) <= limit and b'\x00' not in data, 'Invalid source size or NUL')
     source = data.decode('utf-8-sig')
@@ -32,14 +32,20 @@ def validate_source(data, limit=MAX_RTL):
     require(code.isascii() and not re.search(
         r'\b(?:initial|final|force|release|specify|inout|import|export|bind|'
         r'assert|assume|cover|property|program|interface|fork|wait|forever|while)\b|'
-        r"#\s*[^(\s]|'\s*(?:[sS]?[bBoOdDhH]\s*[0-9a-fA-F_]*)?[xzXZ?]", code),
-        'Expected synthesizable, two-state RTL without delays or initial blocks')
+        r"#\s*[^(\s]", code),
+        'Expected synthesizable RTL without delays or initial blocks')
+    if four:
+        require(not re.search(r'\b(?:casex|casez|tri0|tri1|trireg|wand|wor|supply0|supply1)\b', code),
+                'Unsupported case or drive strength')
+    else:
+        require(not re.search(r"'\s*(?:[sS]?[bBoOdDhH]\s*[0-9a-fA-F_]*)?[xzXZ?]", code),
+                'Expected two-state literals')
     for width in re.findall(r"\b([0-9][0-9_]*)\s*'|\[\s*([0-9][0-9_]*)\s*:", code):
         require(int(width[0] or width[1]) <= 65536, 'Oversized bit width')
     return code.encode('ascii')
 
 
-def elaborate(engine, source, top=None, parameters=None):
+def elaborate(engine, source, top=None, parameters=None, *, four=False):
     """Use a fixed script and fixed filenames. No HDL or path interpolation."""
     require(top is None or (len(top) <= 256 and ID.fullmatch(top) and '$' not in top),
             'Invalid top module name')
@@ -50,9 +56,13 @@ def elaborate(engine, source, top=None, parameters=None):
             type(value) is int and 0 <= value <= 65536 for key, value in parameters.items()),
             'Invalid or oversized parameter override')
         selection += ''.join(f' -chparam {key} {value}' for key, value in parameters.items())
-    script = (f'read_verilog -sv -noautowire design.v; hierarchy -check {selection}; '
+    # Keep word arithmetic, unknown controls and muxes intact for four-state
+    # evaluation. An AIG rewrite can change X/Z propagation.
+    passes = ('proc -ifx -noopt; flatten; opt_clean' if four else
               'proc; flatten; opt_clean; memory; opt_clean; techmap; dffunmap; '
-              'simplemap; aigmap; opt_clean; check -assert; write_json logic.json')
+              'simplemap; aigmap; opt_clean')
+    script = (f'read_verilog -sv -noautowire design.v; hierarchy -check {selection}; '
+              f'{passes}; check -assert; write_json logic.json')
     with TemporaryDirectory(prefix='sf-sim-') as tmp:
         root = Path(tmp)
         (root / 'design.v').write_bytes(source)
@@ -83,7 +93,7 @@ def _bit(value):
     return value
 
 
-def _port_bits(module, reference, side):
+def _port_bits(module, reference, side, map_bit=_bit):
     signals = ports(module, side)
     result = {}
     for name, port in reference['ports'].items():
@@ -92,7 +102,7 @@ def _port_bits(module, reference, side):
             require(0 < size <= 1024 and len(name) <= 256, 'Unsupported port size')
             names = [name] if size == 1 else [name + str(i) for i in range(size)]
             require(all(n in signals for n in names), f'Port mismatch on {name}')
-            result[name] = tuple(_bit(signals[n]) for n in names)
+            result[name] = tuple(map_bit(signals[n]) for n in names)
     require(len(signals) <= MAX_BITS and sum(map(len, result.values())) == len(signals),
             'Extra, ambiguous or excessive port bits')
     return result

@@ -103,9 +103,37 @@ struct Analysis {
     timing: Value,
     extraction: Value,
     spef: Vec<u8>,
+    matrix: Option<Value>,
 }
 
 fn analyze(db: &Database) -> Result<Analysis> {
+    analyze_mode(db, false)
+}
+pub(super) fn hold_endpoints(db: &Database) -> Result<Value> {
+    analyze_mode(db, true).map(|a| a.timing)
+}
+fn analyze_mode(db: &Database, diagnostics: bool) -> Result<Analysis> {
+    analyze_inputs(db, diagnostics, None)
+}
+
+pub(super) fn mcmm(
+    db: &Database,
+    target: sf_sta::mcmm::Targets,
+    alternate: Option<&str>,
+) -> Result<Value> {
+    let analysis = analyze_inputs(db, false, Some((target, alternate)))?;
+    let mut matrix = analysis.matrix.ok_or("Missing MCMM result")?;
+    matrix["binding"] = analysis.manifest["binding"].clone();
+    matrix["physical"] = analysis.manifest["physical"].clone();
+    matrix["functional_files"] = analysis.manifest["files"].clone();
+    Ok(matrix)
+}
+
+fn analyze_inputs(
+    db: &Database,
+    diagnostics: bool,
+    target: Option<(sf_sta::mcmm::Targets, Option<&str>)>,
+) -> Result<Analysis> {
     let r = db.current();
     if r.stage != "verify"
         || r.revision != 6
@@ -180,7 +208,27 @@ fn analyze(db: &Database) -> Result<Analysis> {
     {
         return Err("Inconsistent fill capacitance accounting".into());
     }
-    let mut after = sf_sta::analyze_after_fill(&synth, &build, &lib, sdc, extra.by_wire)?;
+    let mut matrix = None;
+    let mut after = if let Some((target, alternate)) = target {
+        let (original, report) = if let Some(second) = alternate {
+            sf_sta::mcmm::paired_after_fill(
+                &synth,
+                &build,
+                &lib,
+                [sdc, second],
+                &extra.by_wire,
+                target,
+            )?
+        } else {
+            sf_sta::mcmm::analyze_after_fill(&synth, &build, &lib, sdc, extra.by_wire, target)?
+        };
+        matrix = Some(report);
+        original
+    } else if diagnostics {
+        sf_sta::analyze_for_hold_eco(&synth, &build, &lib, sdc, Some(extra.by_wire))?
+    } else {
+        sf_sta::analyze_after_fill(&synth, &build, &lib, sdc, extra.by_wire)?
+    };
     check_corners(&before, &after)?;
     let text = after
         .as_object_mut()
@@ -221,6 +269,7 @@ fn analyze(db: &Database) -> Result<Analysis> {
         timing: after,
         extraction: extra.report,
         spef: text.to_vec(),
+        matrix,
     })
 }
 

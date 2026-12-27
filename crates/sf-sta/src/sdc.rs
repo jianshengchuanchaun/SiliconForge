@@ -2,6 +2,7 @@
 use super::{Design, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(PartialEq)]
 pub(super) struct Constraints {
     pub period: f64,
     pub clock_slew: f64,

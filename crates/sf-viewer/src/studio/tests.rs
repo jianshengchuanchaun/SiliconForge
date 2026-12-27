@@ -108,3 +108,56 @@ fn snapshot_mismatch_fails_before_open() {
     let prepared = prepare(&gds, Some(&sf_core::sha256::digest(crate::DEMO))).unwrap();
     assert!(!prepared.doc.layout().cells.is_empty());
 }
+
+#[test]
+#[ignore = "requires a local catalog with repaired designs and a matching GDS"]
+fn replay_verification_camera() {
+    let path = std::env::var("SF_STUDIO_REPLAY_PROJECTS").unwrap();
+    let id = std::env::var("SF_STUDIO_REPLAY_DESIGN").unwrap();
+    let mut studio = start(&[
+        "--studio-projects",
+        &path,
+        "--studio-select",
+        &id,
+        "--studio-module",
+        "verify",
+    ]);
+    let item = studio.active.clone().unwrap();
+    let layout = item.gds.clone().unwrap();
+    let data = prepare(&layout, item.gds_sha256.as_deref()).unwrap();
+    let sha = data.sha.clone();
+    studio.replace(Some((layout, data)));
+    let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(920., 720.));
+    for case in ["wrong-gate", "swap-outputs", "missing-via"] {
+        let dir = item
+            .db
+            .as_ref()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("diagnostic-{case}"));
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        let r = &report["findings"][0];
+        let [x, y, right, top]: [i64; 4] = serde_json::from_value(r["bbox_dbu"].clone()).unwrap();
+        let request = serde_json::json!({"top":report["top"],"label":r["instance"],"bbox_dbu":r["bbox_dbu"],
+            "dbu_per_micron":r["dbu_per_micron"],"layout_sha256":report["restream"]["layout_sha256"],"checked_sha256":item.gds_sha256});
+        assert!(request["layout_sha256"] == sha || request["checked_sha256"] == sha);
+        studio.activate(Tool::Layout, Some(request.to_string()));
+        let app = &mut studio.app;
+        let mut probe = app
+            .probe
+            .take()
+            .unwrap_or_else(|| panic!("{} {:?}", case, app.error));
+        probe.focus(view, &mut app.camera);
+        assert_eq!(
+            app.camera.center,
+            [(x + right) as f64 / 2., (y + top) as f64 / 2.]
+        );
+        assert!(app.camera.zoom.is_finite() && app.camera.zoom > 0.);
+        eprintln!(
+            "{case} center={:?} zoom={}",
+            app.camera.center, app.camera.zoom
+        );
+    }
+}

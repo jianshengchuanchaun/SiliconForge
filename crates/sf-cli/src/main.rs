@@ -7,6 +7,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod agents;
+
 const USAGE: &str = "siliconforge inspect [--details] INPUT.gds
 siliconforge verify-geometry INPUT.gds CELL
 siliconforge review-status INPUT.gds
@@ -16,8 +18,29 @@ siliconforge synth RTL.v MAP.json
 siliconforge compile PROJECT.json NEW_RUN_DIR
 siliconforge rtl-flow PLAN.json NEW_RUN_DIR --adapter TRUSTED.py SHA256
 siliconforge counter-flow PLAN.json NEW_RUN_DIR --adapter TRUSTED.py SHA256
+siliconforge agent plan TASK
+siliconforge agent probe CODEX
+siliconforge agent run PROJECT_OR_CANDIDATE_DB NEW_DIR TASK [--codex EXE] [--qwen-server EXE --qwen-weights GGUF] [--reference TRUSTED_DB]
+siliconforge db path-trace DB REVISION_SHA256 GDS_SHA256 pre|post hold|setup [CORNER]
+siliconforge db preview-hold VERIFIED_DB TARGET_PS
+siliconforge db plan-hold VERIFIED_DB NEW_DIR TARGET_PS
+siliconforge db preview-eco VERIFIED_DB TARGET_PS
+siliconforge db plan-eco VERIFIED_DB NEW_DIR TARGET_PS
+siliconforge feedback eco TRIAL NEW_DIR TARGET_PS ADAPTER SHA256 --authorize-verify [--jobs 1|2|3]
+siliconforge db mcmm DB HOLD_PS SETUP_NS [ALTERNATE_SDC SHA256]
+siliconforge db backannotate-mcmm DB PLAN OUT HOLD_PS SETUP_NS
+siliconforge db layout-diff BASE_DB BASE_HEAD BASE_GDS_SHA256 NEW_DB NEW_HEAD NEW_GDS_SHA256
+siliconforge feedback hold TRIAL NEW_DIR TARGET_PS ADAPTER.py SHA256 --authorize-verify [--jobs 1|2|3]
+siliconforge feedback hold-review TRIAL EXISTING_DIR
 siliconforge db tune-timing DB NEW_DIR CANDIDATES
 siliconforge db check-rtl SOURCE.v
+siliconforge db testbench SOURCE.v NEW_DIR [--top NAME] [--cycles N | --vectors FILE]
+siliconforge db four-rtl SOURCE.v NEW_DIR [--top NAME] [--cycles N | --vectors FILE]
+siliconforge db four-gate DB NEW_DIR [--cycles N | --vectors FILE]
+siliconforge db simulate-sdf DB NEW_DIR [--sdf FILE] [--corner NAME] [--cycles N | --vectors FILE]
+siliconforge db verify-suite DB NEW_DIR [--cycles N | --vectors FILE] [--sdf FILE] [--corner NAME] [--map FILE]
+siliconforge db localize DB NEW_DIR --proof PROOF_DIR
+siliconforge db repair-logic DB NEW_DIR (--reference CLEAN_DB | --fault wrong-gate|swap-outputs|missing-via)
 siliconforge db simulate-rtl SOURCE.v NEW_DIR [--top NAME] [--cycles N | --vectors FILE.json]
 siliconforge db simulate-gate DB NEW_DIR [--cycles N | --vectors FILE.json]
 siliconforge db equiv-synth DB NEW_DIR [--map STATE_MAP.json]
@@ -47,7 +70,7 @@ siliconforge db query DB OBJECT_ID [REVISION]
 siliconforge db changes DB REVISION
 siliconforge db step DB PHASE HEAD ACTOR
 siliconforge db verify DB HEAD RESULT.json SHA256 MARKERS_SHA256
-siliconforge mcp --design-db DB [--allow-step PHASE ACTOR | --allow-analysis equiv-synth|equiv-route|simulate-gate|formal|power|backannotate|pex|pex-routed|hold-eco|power-eco|access-eco INPUT SHA256 NEW_DIR]
+siliconforge mcp --design-db DB [--allow-step PHASE ACTOR | --allow-analysis verify-suite|four-gate|simulate-sdf|equiv-synth|equiv-route|simulate-gate|formal|power|backannotate|pex|pex-routed|hold-eco|power-eco|access-eco INPUT SHA256 NEW_DIR]
 siliconforge row-plan PLAN.json
 siliconforge row-assemble PLAN.json CELLS.gds NEW.gds
 siliconforge row-flow PROJECT.json NEW_RUN_DIR [--eda-host USER@HOST]
@@ -143,6 +166,7 @@ fn load(path: &Path) -> Result<Document, Failure> {
 fn run() -> Result<(), Failure> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let value = match args.as_slice() {
+        [op, rest @ ..] if op == "agent" => agents::execute(rest).map_err(|e| ("Agent", e))?,
         [op, rest @ ..] if op == "db" => design::cli(rest).map_err(|e| ("Design", e))?,
         [op, ..] if matches!(op.to_str(), Some("pdk-check" | "signoff" | "propose-metal")) => {
             signoff::execute(&args)?

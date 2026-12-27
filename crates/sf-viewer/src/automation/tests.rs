@@ -72,7 +72,7 @@ fn db_without_project_never_runs_sample() {
 fn pause_and_error_stop_dispatch() {
     let ctx = egui::Context::default();
     let mut flow = Automation::default();
-    let mut job = Job::new("example.json".into(), Path::new("output"));
+    let mut job = Job::new("example.json".into(), None, Path::new("output"));
     let (tx, rx) = mpsc::channel();
     job.worker = Some(Worker {
         started: Instant::now(),
@@ -208,6 +208,82 @@ fn studio_click_through_cli() {
         next.status.as_ref().unwrap()["history"][2]["actor"],
         "studio-agent"
     );
+    // A chat preview must not dispatch through the old quick-run path.
+    // Only approval on the task tab starts a separate, pinned native run.
+    let plan = flow.chat_plan(Some(&project), "只跑到布局").unwrap();
+    assert!(plan.contains("尚未执行") && !flow.busy());
+    click(&ctx, &mut flow, Some(&project), None, true, "开始执行");
+    assert!(flow.busy());
+    wait(&ctx, &mut flow);
+    flow.hub.assert_team_completed();
+    assert!(
+        flow.chat_status_for(Some(&project), None)
+            .contains("原生主控 · r2 · 布局 · LOCAL_COMPLETE")
+    );
+    assert_eq!(flow.job.as_ref().unwrap().count(), 3);
     assert_eq!(fs::read(&project).unwrap(), raw);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn agent_hub_tabs_and_no_implicit_launch() {
+    let ctx = egui::Context::default();
+    let mut flow = Automation::default();
+    for label in [
+        "连接管理",
+        "启动 GGUF 模型",
+        "运行记录",
+        "任务编排",
+        "副本演练",
+        "生成计划",
+    ] {
+        click(&ctx, &mut flow, None, None, true, label);
+    }
+    assert!(!flow.busy());
+    assert!(flow.job.is_none());
+}
+#[test]
+#[ignore = "requires a packaged CLI and explicit local Codex, GGUF and llama-server paths"]
+fn agent_hub_local_team() {
+    let ctx = egui::Context::default();
+    let dir = runner::unique(&std::env::temp_dir());
+    let mut flow = Automation {
+        parent: dir.clone(),
+        ..Default::default()
+    };
+    let project = flow
+        .sample
+        .clone()
+        .expect("installed public counter32 project");
+    flow.hub.team_fixture();
+    for label in [
+        "连接管理",
+        "测试并连接",
+        "启动并测试",
+        "任务编排",
+        "全流程验证",
+        "生成计划",
+        "开始执行",
+    ] {
+        click(&ctx, &mut flow, Some(&project), None, true, label);
+        let time = Instant::now();
+        while flow.busy() {
+            flow.poll(&ctx);
+            assert!(time.elapsed() < Duration::from_secs(180));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    flow.hub.assert_team_completed();
+    let root = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(root.join("agent-run.json")).unwrap()).unwrap();
+    assert_eq!(receipt["controller"], "codex-app-server");
+    assert_eq!(receipt["votes"][0]["role"], "qwen");
+    assert_eq!(receipt["votes"][0]["vote"], "APPROVE");
+    assert_eq!(receipt["revision"], 5);
+    assert_eq!(receipt["model_turns"], 6);
+    assert_eq!(receipt["suite"]["logic"], "PASS");
+    assert_eq!(receipt["release_allowed"], false);
+    assert_eq!(flow.output_project(&root.join("db")), Some(project));
     fs::remove_dir_all(dir).unwrap();
 }

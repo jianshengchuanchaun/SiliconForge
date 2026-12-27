@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(crate) mod data;
+pub(crate) use pages::ChatAction;
 mod logic;
 mod pages;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub(crate) enum Module {
     Cts,
     Routing,
     Timing,
+    Verification,
 }
 pub(crate) enum Action {
     Project(PathBuf),
@@ -32,25 +34,48 @@ pub(crate) enum Action {
     OpenLayout,
     Run,
     Trace(String),
+    JumpRtl,
+    JumpLayout(String),
 }
 
 const BLUE: Color32 = Color32::from_rgb(113, 182, 252);
 const WARN: Color32 = Color32::from_rgb(249, 193, 112);
-const PANE: Color32 = Color32::from_rgb(21, 30, 43);
 const STROKE: Color32 = Color32::from_rgb(51, 66, 85);
 
+enum TimingTarget {
+    Comparison,
+    Path,
+}
+/// Exact STA selection carried across views. The report is recovered from the
+/// pinned DB at trace time, never inferred from text in the conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TimingSelection {
+    pub head: String,
+    pub gds_sha256: String,
+    pub timing_sha256: String,
+    pub post: bool,
+    pub hold: bool,
+    pub corner: String,
+    pub condition: String,
+    pub startpoint: String,
+    pub endpoint: String,
+    pub wns_ns: f64,
+    pub nodes: Vec<(String, String)>,
+}
 #[derive(Default)]
 struct Controls {
     logic: logic::Checks,
     gate: String,
     cell: String,
     row: Option<i64>,
-    placement_map: Option<egui::TextureHandle>,
+    placement_map: Option<(bool, egui::TextureHandle)>,
     signal: String,
     branch: String,
     branch_type: usize,
     mode: usize,
     corner: usize,
+    post_fill: Option<bool>,
+    reveal: Option<TimingTarget>,
     endpoint: String,
     violations_only: bool,
     outline: Option<(usize, usize)>,
@@ -67,6 +92,9 @@ type Reply<T> = Receiver<Result<T, String>>;
 pub(crate) struct Workspaces {
     project: Option<PathBuf>,
     db: Option<PathBuf>,
+    project_pin: Option<String>,
+    snapshot_head: Option<String>,
+    refreshed: bool,
     pending: Option<Reply<Loaded>>,
     saving: Option<Reply<PathBuf>>,
     loaded: Option<Loaded>,
@@ -104,10 +132,22 @@ impl Workspaces {
     pub(crate) fn has_drafts(&self) -> bool {
         self.dirty || !self.parked.is_empty()
     }
+    pub(crate) fn chat_loading(&self) -> bool {
+        self.pending.is_some()
+    }
     pub(crate) fn saving(&self) -> bool {
         self.saving.is_some()
     }
-    fn reload(&mut self, ctx: &egui::Context, project: Option<&Path>, db: Option<&Path>) {
+    pub(crate) fn bind_project(&mut self, project: Option<&crate::recent::Project>) {
+        self.reset_inputs();
+        self.project_pin = project.and_then(|p| p.project_sha256.clone());
+        self.snapshot_head = project.and_then(|p| p.snapshot_head.clone());
+        self.refreshed = false;
+    }
+    pub(crate) fn take_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.refreshed)
+    }
+    fn reset_inputs(&mut self) {
         if self.dirty
             && let Some(d) = self.loaded.as_ref()
         {
@@ -117,16 +157,34 @@ impl Workspaces {
             );
         }
         self.dirty = false;
-        self.project = project.map(Path::to_path_buf);
-        self.db = db.map(Path::to_path_buf);
+        self.project = None;
+        self.db = None;
         self.loaded = None;
         self.pending = None;
+        // An old copy operation may finish, but its callback must not open
+        // another project after the user has rebound the workspace.
         self.saving = None;
+        self.draft = Draft::default();
         self.form = Controls::default();
         self.error.clear();
+    }
+    fn reload(&mut self, ctx: &egui::Context, project: Option<&Path>, db: Option<&Path>) {
+        self.reset_inputs();
+        self.project = project.map(Path::to_path_buf);
+        self.db = db.map(Path::to_path_buf);
         if project.is_some() || db.is_some() {
             let (p, d) = (self.project.clone(), self.db.clone());
-            self.pending = Some(job(ctx, move || data::load(p.as_deref(), d.as_deref())));
+            let (pin, head) = (self.project_pin.clone(), self.snapshot_head.clone());
+            self.pending = Some(job(ctx, move || {
+                let loaded = data::load(p.as_deref(), d.as_deref())?;
+                loaded.confirm_source(
+                    p.as_deref(),
+                    d.as_deref(),
+                    pin.as_deref(),
+                    head.as_deref(),
+                )?;
+                Ok(loaded)
+            }));
         }
     }
     fn save(&mut self, ctx: &egui::Context) {
@@ -192,22 +250,25 @@ impl Workspaces {
                 if let Some(d) = &self.loaded {
                     if has_db {
                         ui.colored_label(
-                            crate::theme::color(ui, BLUE),
-                            format!("实现数据  r{}", d.results.revision),
+                            crate::theme::palette(ui).text,
+                            RichText::new(format!("实现数据  r{}", d.results.revision)).strong(),
                         )
                         .on_hover_text("显示已读取的实现阶段。验证报告在物理验证页面查看。");
                     } else {
                         ui.colored_label(crate::theme::color(ui, MUTED), "输入工程");
                     }
                 }
+                ui.separator();
                 if ui
                     .add_enabled(
                         (project.is_some() || db.is_some()) && !self.dirty,
                         egui::Button::new("刷新"),
                     )
+                    .on_hover_text("重新读取工程，清空旧对话和未提交计划，保留未发送的文字")
                     .clicked()
                 {
                     self.reload(ui.ctx(), project, db);
+                    self.refreshed = true;
                 }
                 if ui
                     .add_enabled(self.loaded.is_some(), egui::Button::new("另存工程副本…"))
@@ -232,22 +293,41 @@ impl Workspaces {
                 {
                     action = Some(Action::OpenDb);
                 }
-                if ui
-                    .add_enabled(stream, egui::Button::new("查看版图"))
-                    .clicked()
+                if module != Module::Verification
+                    && ui
+                        .add_enabled(stream, egui::Button::new("查看版图"))
+                        .clicked()
                 {
                     action = Some(Action::OpenLayout);
                 }
                 if ui
                     .add_enabled(
                         project.is_some() && !self.dirty && self.loaded.is_some(),
-                        egui::Button::new(
-                            RichText::new("运行流程").color(crate::theme::color(ui, ACCENT)),
-                        ),
+                        if module == Module::Verification {
+                            egui::Button::new("运行流程")
+                        } else {
+                            crate::theme::primary(ui, "运行流程")
+                        },
                     )
                     .clicked()
                 {
                     action = Some(Action::Run);
+                }
+                if !self.dirty && self.loaded.is_some() {
+                    let text = if ui.available_size_before_wrap().x < 114. {
+                        "副本编辑"
+                    } else {
+                        "受保护 · 副本编辑"
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text)
+                                .small()
+                                .color(crate::theme::color(ui, MUTED)),
+                        )
+                        .extend(),
+                    )
+                    .on_hover_text("工程输入受保护，修改仅保存在草稿中，另存副本后切换到新工程。");
                 }
             })
         });
@@ -284,14 +364,17 @@ impl Workspaces {
                 crate::theme::color(ui,WARN),
                 "未保存草稿   ·   请另存工程副本后运行。关闭 Studio 会丢弃草稿，已有结果仍对应原工程。",
             );
-        } else {
-            ui.label(
-                RichText::new("工程输入受保护  ·  修改仅保存在草稿中，另存副本后切换到新工程。")
-                    .small()
-                    .color(crate::theme::color(ui, MUTED)),
-            );
+            ui.add_space(7.);
         }
-        ui.add_space(7.);
+        if module == Module::Verification {
+            let view = &mut self.form;
+            view.logic
+                .show(ui, module, d, db, &self.draft.rtl, self.dirty);
+            if let Some(location) = view.logic.take_location() {
+                return Some(location.action(&mut view.outline, &self.draft.rtl));
+            }
+            return action;
+        }
         let ctx_key = (
             module as u8,
             &d.inputs.root,
@@ -302,7 +385,7 @@ impl Workspaces {
         let draft = &mut self.draft;
         let dirty = &mut self.dirty;
         ui.push_id(ctx_key, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8., 7.);
+            ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -317,10 +400,14 @@ impl Workspaces {
                         Module::Routing => {
                             view.routing(ui, &d.inputs, &d.results, draft, dirty, &mut action)
                         }
+                        Module::Verification => unreachable!(),
                         Module::Timing => view.timing(ui, &d.results, &mut action),
                     }
                 });
         });
+        if let Some(location) = self.form.logic.take_location() {
+            return Some(location.action(&mut self.form.outline, &self.draft.rtl));
+        }
         action
     }
 }

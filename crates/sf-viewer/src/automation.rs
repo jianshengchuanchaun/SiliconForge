@@ -1,12 +1,13 @@
 //! Studio's local RTL workflow. Every phase receives a sealed DB revision,
-//! and a new task always gets its own directory. No signoff or network calls.
-use crate::{ACCENT, MUTED, egui};
-use egui::{Color32, RichText, Ui};
+//! and a new task always gets its own directory. Model review is opt-in. No signoff grants.
+use crate::{egui, theme};
+use egui::{RichText, Ui};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+mod hub;
 mod runner;
 pub(crate) fn example() -> Option<PathBuf> {
     runner::example()
@@ -25,9 +26,6 @@ pub(crate) enum Action {
 
 const LABELS: [&str; 6] = ["输入快照", "逻辑综合", "布局", "布线", "GDS", "STA 估算"];
 const GOALS: [&str; 5] = ["综合", "布局", "布线", "GDS", "全部阶段"];
-const WARN: Color32 = Color32::from_rgb(243, 191, 102);
-const ERROR: Color32 = Color32::from_rgb(255, 146, 132);
-
 struct Worker {
     started: Instant,
     result: Receiver<runner::Reply>,
@@ -35,6 +33,7 @@ struct Worker {
 
 struct Job {
     project: PathBuf,
+    source_db: Option<PathBuf>,
     db: PathBuf,
     // This status is replaced only after the complete transition was validated.
     status: Option<Value>,
@@ -45,9 +44,10 @@ struct Job {
 }
 
 impl Job {
-    fn new(project: PathBuf, parent: &Path) -> Self {
+    fn new(project: PathBuf, source_db: Option<&Path>, parent: &Path) -> Self {
         Self {
             project,
+            source_db: source_db.map(Path::to_owned),
             db: runner::unique(parent).join("db"),
             status: None,
             elapsed: vec![],
@@ -55,6 +55,17 @@ impl Job {
             automatic: false,
             error: None,
         }
+    }
+
+    fn belongs_to(&self, project: Option<&Path>, db: Option<&Path>) -> bool {
+        task_matches(
+            project,
+            db,
+            Some(&self.project),
+            self.source_db.as_deref(),
+            &self.db,
+            None,
+        )
     }
 
     fn count(&self) -> usize {
@@ -129,11 +140,30 @@ impl Job {
     }
 }
 
+// An input project can have several independent trials. When a database is
+// selected it must be the source or an actual output of this particular run.
+fn task_matches(
+    project: Option<&Path>,
+    db: Option<&Path>,
+    source_project: Option<&Path>,
+    source_db: Option<&Path>,
+    output: &Path,
+    repaired: Option<&Path>,
+) -> bool {
+    if let Some(db) = db {
+        return !db.as_os_str().is_empty()
+            && project.zip(source_project).is_none_or(|(a, b)| a == b)
+            && (Some(db) == source_db || db == output || Some(db) == repaired);
+    }
+    project.is_some() && project == source_project
+}
+
 pub(crate) struct Automation {
     parent: PathBuf,
     sample: Option<PathBuf>,
     goal: usize,
     job: Option<Job>,
+    hub: hub::Hub,
 }
 
 impl Default for Automation {
@@ -150,6 +180,7 @@ impl Default for Automation {
             sample: runner::example(),
             goal: GOALS.len(),
             job: None,
+            hub: hub::Hub::default(),
         }
     }
 }
@@ -160,10 +191,12 @@ impl Automation {
         self.parent = parent;
     }
     pub(crate) fn input(&self) -> Option<&Path> {
-        self.job.as_ref().map(|j| j.project.as_path())
+        self.hub
+            .running_input()
+            .or_else(|| self.job.as_ref().map(|j| j.project.as_path()))
     }
     pub(crate) fn busy(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.worker.is_some())
+        self.hub.busy() || self.job.as_ref().is_some_and(|j| j.worker.is_some())
     }
 
     pub(crate) fn output_project(&self, db: &Path) -> Option<PathBuf> {
@@ -171,9 +204,15 @@ impl Automation {
             .as_ref()
             .filter(|j| j.db == db && j.status.is_some())
             .map(|j| j.project.clone())
+            .or_else(|| self.hub.project(db))
     }
 
+    pub(crate) fn stop(&mut self) {
+        self.pause();
+        self.hub.stop();
+    }
     pub(crate) fn pause(&mut self) {
+        self.hub.pause();
         if let Some(j) = &mut self.job {
             j.automatic = false;
         }
@@ -183,11 +222,15 @@ impl Automation {
         if let Some(j) = &mut self.job {
             j.poll(self.goal);
         }
+        self.hub.poll();
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
 
+    pub(crate) fn layout_links(&mut self, ui: &mut Ui) -> Option<Action> {
+        self.hub.layout_links(ui, self.busy())
+    }
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
@@ -208,97 +251,100 @@ impl Automation {
         let bound = self
             .job
             .as_ref()
-            .is_some_and(|j| Some(&j.project) == input.as_ref());
-        ui.label(if agent_mode {
-            "保存输入快照后，按目标自动串联本地模块。每阶段只授权一次 MCP 调用，出错即停。"
+            .is_some_and(|j| j.belongs_to(input.as_deref(), db));
+        if agent_mode {
+            if let Some(result) = self.hub.tabs(ui, db, busy) {
+                return result;
+            }
         } else {
-            "每次执行一个阶段。检查本轮数据库后，可继续下一步或切换到 Agent 模式。"
-        });
-        ui.add_space(5.);
-        panel(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("RTL 工程");
-                ui.add_enabled_ui(!busy, |ui| {
-                    if ui.button("选择工程…").clicked()
-                        && let Some(p) = rfd::FileDialog::new()
-                            .add_filter("SiliconForge project", &["json"])
-                            .pick_file()
-                    {
-                        action = Some(Action::Project(p));
-                    }
-                    if let Some(p) = &self.sample
-                        && project != Some(p)
-                        && ui.button("载入示例").clicked()
-                    {
-                        action = Some(Action::Project(p.clone()));
-                    }
-                });
-                if let Some(p) = db
-                    && ui.button("查看已有数据库").clicked()
+            ui.label("每次执行一个阶段。检查本轮数据库后，可继续下一步或切换到 Agent 模式。");
+        }
+        let palette = theme::palette(ui);
+        ui.add_space(4.);
+        theme::section(ui, "工程与输出");
+        ui.horizontal_wrapped(|ui| {
+            field_name(ui, "RTL 工程");
+            ui.add_enabled_ui(!busy, |ui| {
+                if ui.button("选择工程…").clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .add_filter("SiliconForge project", &["json"])
+                        .pick_file()
                 {
-                    action = Some(Action::OpenDb(p.to_owned()));
+                    action = Some(Action::Project(p));
+                }
+                if let Some(p) = &self.sample
+                    && project != Some(p)
+                    && ui.button("载入示例").clicked()
+                {
+                    action = Some(Action::Project(p.clone()));
                 }
             });
+            if let Some(p) = db
+                && ui.button("查看已有数据库").clicked()
+            {
+                action = Some(Action::OpenDb(p.to_owned()));
+            }
             if let Some(p) = &input {
                 if project.is_none() {
-                    ui.colored_label(
-                        crate::theme::color(ui, WARN),
-                        "尚未选择 RTL 工程。点击运行将使用随附示例。",
-                    );
+                    ui.colored_label(palette.warn, "将使用随附示例");
                 }
                 path_label(ui, p);
             } else if db.is_some() {
-                ui.colored_label(
-                    crate::theme::color(ui, WARN),
-                    "当前数据库未关联 RTL。请选择原工程，或手动载入示例。",
-                );
+                ui.colored_label(palette.warn, "数据库未关联 RTL。请选择原工程或载入示例。");
             } else {
-                ui.colored_label(
-                    crate::theme::color(ui, WARN),
-                    "请选择 RTL 工程的 project.json。",
-                );
+                ui.colored_label(palette.warn, "请选择 RTL 工程的 project.json。");
             }
-            ui.add_space(4.);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("新任务输出");
-                if ui
-                    .add_enabled(!busy, egui::Button::new("选择目录…"))
-                    .clicked()
-                    && let Some(p) = rfd::FileDialog::new().pick_folder()
-                {
-                    self.parent = p;
-                }
-                ui.weak("每轮新建子目录，保留原始文件");
-            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            field_name(ui, "新任务输出");
+            if ui
+                .add_enabled(!busy, egui::Button::new("选择目录…"))
+                .clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+            {
+                self.parent = p;
+            }
+            ui.colored_label(palette.muted, "新建独立子目录");
             path_label(ui, &self.parent);
         });
         ui.add_space(8.);
         if agent_mode {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("运行至");
-                for (i, label) in GOALS.iter().enumerate().rev() {
-                    if ui
-                        .add_enabled(
-                            !busy,
-                            egui::Button::new(*label).selected(self.goal == i + 1),
-                        )
-                        .clicked()
-                    {
-                        self.goal = i + 1;
-                    }
+            if self.hub.plan(ui, input.as_deref(), db, &self.parent, busy) {
+                if project.is_none() {
+                    action = input.clone().map(Action::Project);
                 }
+                return action;
+            }
+            if self.hub.engaged() {
+                return action;
+            }
+            ui.add_space(8.);
+            theme::section(ui, "快捷运行");
+            ui.horizontal_wrapped(|ui| {
+                field_name(ui, "运行至");
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, label) in GOALS.iter().enumerate().rev() {
+                            if theme::tab(ui, self.goal == i + 1, *label).clicked() {
+                                self.goal = i + 1;
+                            }
+                        }
+                    });
+                });
             });
-            ui.weak("采用预设规则，不解释自然语言。全部阶段将按工程配置决定是否运行 STA。");
         }
-        ui.add_space(6.);
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             if busy {
                 ui.spinner();
+                if self.hub.busy() {
+                    ui.label("Agent 中心正在工作，请在运行记录查看。");
+                }
                 if let Some(job) = &self.job
                     && let Some(worker) = &job.worker
                 {
                     ui.colored_label(
-                        crate::theme::color(ui, ACCENT),
+                        theme::palette(ui).accent,
                         format!(
                             "正在执行 {}   {:.1} s",
                             LABELS[job.count()],
@@ -334,20 +380,19 @@ impl Automation {
             } else {
                 "运行至所选阶段"
             };
-            let button = egui::Button::new(
-                RichText::new(label)
-                    .strong()
-                    .color(Color32::from_rgb(12, 37, 44)),
-            )
-            .fill(ACCENT)
-            .min_size(egui::vec2(144., 33.));
+            let button = if agent_mode {
+                field_name(ui, "本地预设");
+                egui::Button::new(label)
+            } else {
+                theme::primary(ui, label)
+            };
             let start = ui.add_enabled(input.is_some(), button).clicked();
             let fresh = resumable && ui.button("另起一轮").clicked();
             if (start || fresh)
                 && let Some(p) = input.as_ref()
             {
                 if fresh || !resumable {
-                    self.job = Some(Job::new(p.clone(), &self.parent));
+                    self.job = Some(Job::new(p.clone(), db, &self.parent));
                     if project.is_none() {
                         action = Some(Action::Project(p.clone()));
                     }
@@ -361,13 +406,16 @@ impl Automation {
                 ui.weak("继续使用本轮快照和目录");
             } else if self.job.is_some() {
                 ui.weak("新一轮将创建独立快照");
+            } else if agent_mode {
+                ui.colored_label(palette.muted, "直接执行选定阶段，不调用模型。");
             }
         });
         ui.add_space(8.);
         if let Some(j) = &self.job {
-            panel(ui, |ui| {
-                if input.as_ref() != Some(&j.project) {
-                    ui.colored_label(crate::theme::color(ui, WARN), "下列任务属于另一工程");
+            ui.separator();
+            ui.vertical(|ui| {
+                if !j.belongs_to(input.as_deref(), db) {
+                    ui.colored_label(theme::palette(ui).warn, "下列任务属于另一工程或设计库");
                     path_label(ui, &j.project);
                     if ui.button("切回任务工程").clicked() {
                         action = Some(Action::Project(j.project.clone()));
@@ -379,6 +427,7 @@ impl Automation {
             });
         }
         ui.add_space(8.);
+        ui.separator();
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!self.busy(), egui::Button::new("物理验证配置…"))
@@ -389,45 +438,58 @@ impl Automation {
             if ui.button("人工复核…").clicked() {
                 action = Some(Action::OpenReview);
             }
-            ui.weak("打开当前工程的工具窗口，不会提交验证。");
+            ui.colored_label(
+                palette.muted,
+                "仅打开本地工具。DRC、LVS、ERC 需另行配置和授权。",
+            );
         });
-        ui.weak("DRC、LVS、ERC 需单独配置与授权。STA 仅为布线后估算，不能用作签核。");
+        ui.colored_label(palette.muted, "STA 仅为布线后估算，不能用于签核。");
         action
     }
 }
 
-fn panel(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(crate::theme::color(ui, Color32::from_rgb(20, 32, 46)))
-        .stroke(egui::Stroke::new(
-            1_f32,
-            crate::theme::color(ui, Color32::from_rgb(44, 63, 82)),
-        ))
-        .inner_margin(12)
-        .corner_radius(8)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            content(ui)
-        });
+fn field_name(ui: &mut Ui, label: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(92., ui.spacing().interact_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(92.);
+            ui.colored_label(theme::palette(ui).muted, label);
+        },
+    );
 }
 
 fn path_label(ui: &mut Ui, path: &Path) {
     let p = path.display().to_string();
-    if ui
-        .add(
-            egui::Label::new(
+    // A whole path stays copyable when an input strip is too short for it.
+    let width = ui.available_size_before_wrap().x;
+    if ui.layout().main_wrap && width < 112. {
+        ui.end_row();
+    }
+    ui.allocate_ui_with_layout(
+        egui::vec2(
+            ui.available_size_before_wrap().x.max(40.),
+            ui.spacing().interact_size.y,
+        ),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let label = egui::Label::new(
                 RichText::new(&p)
-                    .small()
-                    .color(crate::theme::color(ui, MUTED)),
+                    .monospace()
+                    .color(theme::palette(ui).muted),
             )
             .truncate()
-            .sense(egui::Sense::click()),
-        )
-        .on_hover_text(format!("{p}\n点击路径复制"))
-        .clicked()
-    {
-        ui.ctx().copy_text(p);
-    }
+            .sense(egui::Sense::click());
+            if ui
+                .add(label)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{p}\n点击路径复制"))
+                .clicked()
+            {
+                ui.ctx().copy_text(p);
+            }
+        },
+    );
 }
 
 fn progress(ui: &mut Ui, job: &Job) -> Option<Action> {
@@ -438,11 +500,11 @@ fn progress(ui: &mut Ui, job: &Job) -> Option<Action> {
     ui.horizontal_wrapped(|ui| {
         ui.strong("本轮进度");
         if failed {
-            ui.colored_label(crate::theme::color(ui, ERROR), "已停止");
+            ui.colored_label(theme::palette(ui).bad, "已停止");
         } else if complete {
-            ui.colored_label(crate::theme::color(ui, ACCENT), "本地流程已结束");
+            ui.colored_label(theme::palette(ui).good, "本地流程已结束");
         } else if idle {
-            ui.colored_label(crate::theme::color(ui, WARN), "等待继续");
+            ui.colored_label(theme::palette(ui).warn, "等待继续");
         }
         if let Some(s) = &job.status {
             ui.label(format!(
@@ -458,20 +520,20 @@ fn progress(ui: &mut Ui, job: &Job) -> Option<Action> {
     ui.horizontal_wrapped(|ui| {
         for (i, title) in LABELS.iter().enumerate().take(job.total()) {
             let color = if i < job.count() {
-                crate::theme::color(ui, ACCENT)
+                theme::palette(ui).good
             } else if i == job.count() && failed {
-                crate::theme::color(ui, ERROR)
+                theme::palette(ui).bad
             } else if i == job.count() && !idle {
-                crate::theme::color(ui, WARN)
+                theme::palette(ui).warn
             } else {
-                crate::theme::color(ui, MUTED)
+                theme::palette(ui).muted
             };
             ui.colored_label(color, format!("{:02}  {title}", i + 1));
         }
     });
     if let Some(err) = &job.error {
         ui.colored_label(
-            crate::theme::color(ui, ERROR),
+            theme::palette(ui).bad,
             format!("{}失败  {err}", LABELS[job.count()]),
         );
     }
@@ -482,9 +544,9 @@ fn progress(ui: &mut Ui, job: &Job) -> Option<Action> {
         let t = &status["timing"];
         ui.colored_label(
             if result == "PASS" {
-                crate::theme::color(ui, ACCENT)
+                theme::palette(ui).good
             } else {
-                crate::theme::color(ui, WARN)
+                theme::palette(ui).warn
             },
             format!(
                 "STA 估算  {result}    Setup WNS  {:.4} ns    Hold WNS  {:.4} ns",
@@ -524,10 +586,7 @@ fn progress(ui: &mut Ui, job: &Job) -> Option<Action> {
             for (i, time) in job.elapsed.iter().enumerate() {
                 let row = &status["history"][i];
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        crate::theme::color(ui, ACCENT),
-                        format!("r{i}   {}", LABELS[i]),
-                    );
+                    ui.colored_label(theme::palette(ui).accent, format!("r{i}   {}", LABELS[i]));
                     ui.label(format!(
                         "{}    {:.2} s",
                         row["actor"].as_str().unwrap_or(""),
