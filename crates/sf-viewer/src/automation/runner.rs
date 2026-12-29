@@ -25,6 +25,8 @@ pub(super) fn example() -> Option<PathBuf> {
     let cmd = pdk::cli().ok()?;
     let root = Path::new(cmd.get_program()).parent()?;
     for file in [
+        // The counter fixture includes a self-checking RTL oracle for the full suite.
+        "examples/rtl/counter32/project.json",
         "examples/rtl/pipe32/project.json",
         "examples/counter/project.json",
     ] {

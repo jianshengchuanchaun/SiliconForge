@@ -134,7 +134,7 @@ pub(super) fn optimize(t: &Tech, c: &Circuit) -> Result<Layout> {
             continue;
         }
         if t.panel_rows.is_some()
-            && let Err(e) = Plan::allocate(t, c, &l, method, None, None)
+            && let Err(e) = Plan::allocate(t, c, &l, method, None, None, false)
         {
             error = if large {
                 format!("{error}; {e} {:?}", panel::pressure(t, c, &l.pin_access))
@@ -161,11 +161,11 @@ pub(super) fn optimize(t: &Tech, c: &Circuit) -> Result<Layout> {
         let swaps = congestion::refine(t, c, &mut l);
         // The guide allocator is definitive. A failed attempt leaves
         // the previously routable arrangement intact.
-        if !swaps.is_empty() && Plan::allocate(t, c, &l, method, baseline, before).is_err() {
+        if !swaps.is_empty() && Plan::allocate(t, c, &l, method, baseline, before, false).is_err() {
             congestion::rollback(t, c, &mut l, swaps);
         }
     }
-    l.global_route = Some(Plan::allocate(t, c, &l, method, baseline, before)?);
+    l.global_route = Some(Plan::allocate(t, c, &l, method, baseline, before, true)?);
     Ok(l)
 }
 
@@ -277,6 +277,7 @@ impl Plan {
         method: &str,
         baseline: Option<i64>,
         before: Option<i64>,
+        final_routes: bool,
     ) -> Result<Self> {
         let mut nets = BTreeMap::<_, Vec<_>>::new();
         for a in &l.pin_access {
@@ -292,15 +293,24 @@ impl Plan {
             }
         }
         let mut ordered: Vec<_> = nets.into_iter().collect();
-        if t.register_panels || c.instances.len() > 5000 && t.panel_rows.is_some() {
+        // Keep legalization, placement selection and refinement independent
+        // of late hold edits. Only allocate ECO metal on the final pins.
+        let pad = final_routes && !t.hold_wire_dbu.is_empty();
+        if pad || t.register_panels || c.instances.len() > 5000 && t.panel_rows.is_some() {
             let ports: BTreeSet<_> = c.ports.iter().collect();
             ordered.sort_by_cached_key(|(name, pins)| {
-                pins.iter().map(|p| p.column).min().unwrap()
+                let start = pins.iter().map(|p| p.column).min().unwrap()
                     - if ports.contains(*name) {
                         3 * t.extension
                     } else {
                         t.extension
-                    }
+                    };
+                if pad && t.hold_wire_dbu.contains_key(*name) {
+                    let end = pins.iter().map(|p| p.column).max().unwrap() + t.extension;
+                    t.padded(name, start, end).0
+                } else {
+                    start
+                }
             });
         } else {
             ordered.sort_by_key(|(_, pins)| std::cmp::Reverse(pins.len()));
@@ -324,6 +334,18 @@ impl Plan {
                 t.origin[0] + t.site
             };
             let right = (right + e).max(left + 2 * e);
+            let (l, r) = if pad {
+                t.padded(net, left, right)
+            } else {
+                (left, right)
+            };
+            if pad
+                && t.hold_wire_dbu.contains_key(net)
+                && (l < t.origin[0] || r > t.right() || l > left || r < right)
+            {
+                return Err(format!("Hold extension does not fit core for {net}"));
+            }
+            let (left, right) = (l, r);
             *events.entry(left).or_insert(0_i64) += 1;
             *events.entry(right + gap).or_insert(0_i64) -= 1;
             if t.panel_rows.is_some() {
@@ -417,6 +439,7 @@ impl Plan {
             &self.algorithm,
             self.baseline_hpwl_dbu,
             self.pre_refine_hpwl_dbu,
+            true,
         )? != *self
         {
             return Err("Invalid global route or congestion data".into());

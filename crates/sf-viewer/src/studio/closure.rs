@@ -1,5 +1,8 @@
 //! Design iteration. A local timing search has no access to a verification adapter.
 use super::verification::Postfill;
+mod diff;
+mod hold;
+mod portfolio;
 use super::*;
 use crate::pdk;
 use egui::{RichText, Ui};
@@ -56,6 +59,10 @@ enum Job {
     Inspect,
     Tune,
     TunePostfill,
+    HoldPreview,
+    HoldPlan,
+    HoldLoop,
+    HoldReview,
     Postfill,
     Compare,
     Repair,
@@ -66,7 +73,7 @@ impl Job {
         matches!(self, Self::Tune | Self::TunePostfill)
     }
     fn external(self) -> bool {
-        matches!(self, Self::Repair | Self::Auto)
+        matches!(self, Self::Repair | Self::Auto | Self::HoldLoop)
     }
     fn title(self) -> &'static str {
         match self {
@@ -77,6 +84,10 @@ impl Job {
             Self::Compare => "对比两轮验证",
             Self::Repair => "按修复计划复验",
             Self::Auto => "时序优化并复验",
+            Self::HoldPreview => "估算三方案",
+            Self::HoldPlan => "生成三份副本",
+            Self::HoldLoop => "实施三方案并复验",
+            Self::HoldReview => "复核已有结果…",
         }
     }
 }
@@ -87,6 +98,9 @@ struct Pending {
 }
 #[derive(Default)]
 pub(super) struct Closure {
+    diff: diff::Dialog,
+    legacy: bool,
+    selected_mcmm: String,
     owner: Option<PathBuf>,
     budget: usize,
     directory: Option<PathBuf>,
@@ -98,6 +112,7 @@ pub(super) struct Closure {
     result: Option<Value>,
     review: Review,
     output: Option<PathBuf>,
+    observed: Option<PathBuf>,
 }
 fn trial(db: &Path) -> Result<&Path, String> {
     if db.file_name().is_some_and(|n| n == "db")
@@ -109,6 +124,9 @@ fn trial(db: &Path) -> Result<&Path, String> {
     Err("请选择已写入物理检查结果的 trial/db，或先进行本地时序搜索。".into())
 }
 fn check_result(v: &Value, kind: Job) -> Result<(), String> {
+    if matches!(kind, Job::HoldLoop | Job::HoldReview | Job::HoldPlan) {
+        return hold::validate(v, kind == Job::HoldPlan);
+    }
     if v["release_allowed"] != false
         || v["schema"]
             != if kind.local_search() {
@@ -130,6 +148,151 @@ fn check_result(v: &Value, kind: Job) -> Result<(), String> {
     Ok(())
 }
 impl Closure {
+    pub(super) fn observe(&mut self, db: &Path, root: PathBuf) -> Result<(), String> {
+        if self.busy() {
+            return Err("请等待当前任务完成。".into());
+        }
+        let head = catalog::verified(db)?.ok_or("缺少验证记录")?.head;
+        let plan = hold::bound_plan(&root, &head)?;
+        *self = Self {
+            owner: Some(db.to_owned()),
+            observed: Some(root),
+            legacy: plan["policy"] != "mcmm-eco-v1",
+            directory: self.directory.take(),
+            budget: 3,
+            ..Default::default()
+        };
+        Ok(())
+    }
+    /// Previews never write a project or invoke an operator adapter.
+    pub(super) fn preview_hold(&mut self, db: &Path, legacy: bool) -> Result<bool, String> {
+        if self.busy() {
+            return Err("已有任务运行中，请在任务完成后预览。".into());
+        }
+        if !filled_db(db) {
+            return Ok(false);
+        }
+        let pinned = catalog::verified(db)?.ok_or("需要完整验证修订")?.head;
+        let path = db.to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("hold-preview".into())
+            .spawn(move || {
+                let result = (if legacy {
+                    sf_agent::hold_eco::preview(&path, 80.)
+                } else {
+                    sf_agent::hold_eco::portfolio(&path, None, 100.)
+                })
+                .and_then(|v| {
+                    hold::validate(&v, true)?;
+                    if v["head"] != pinned || v["status"] != "PREVIEW" {
+                        return Err("工程已更改，请重新打开后查看。".into());
+                    }
+                    Ok((v, Review::default()))
+                });
+                let _ = tx.send(result);
+            })
+            .map_err(|e| e.to_string())?;
+        if self.owner.as_deref() != Some(db) {
+            *self = Self {
+                owner: Some(db.to_owned()),
+                directory: self.directory.take(),
+                budget: 3,
+                ..Default::default()
+            };
+        }
+        self.output = None;
+        self.observed = None;
+        self.legacy = legacy;
+        self.selected_mcmm.clear();
+        self.error.clear();
+        self.result = None;
+        self.review = Review::default();
+        self.confirm = false;
+        self.task = Some(Pending {
+            rx,
+            time: Instant::now(),
+            kind: Job::HoldPreview,
+        });
+        Ok(true)
+    }
+    pub(super) fn show_diff(&mut self, db: &Path, key: char) -> Result<String, String> {
+        if self.busy() || self.owner.as_deref() != Some(db) {
+            return Err("先复核当前工程的三份副本。".into());
+        }
+        let v = self
+            .result
+            .as_ref()
+            .filter(|v| v["schema"] == "siliconforge.hold-loop.v1")
+            .ok_or("请先打开已复核的 ECO 结果。")?;
+        let head = catalog::verified(db)?.ok_or("当前修订不可用")?.head;
+        if v["baseline"]["head"] != head {
+            return Err("基线已变化，请重新复核。".into());
+        }
+        let id = key.to_string();
+        let row = v["candidates"]
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .find(|r| r["id"] == id && r["status"] != "INCOMPLETE")
+            })
+            .ok_or("候选证据不完整。")?;
+        let out = self.output.as_ref().ok_or("缺少候选目录")?;
+        self.diff
+            .open(db, &out.join(&id).join("trial-1/db"), &v["baseline"], row);
+        Ok(format!(
+            "正在核对原版与方案 {} 的受检版图，完成后显示差异。",
+            key.to_ascii_uppercase()
+        ))
+    }
+    pub(super) fn chat(
+        &mut self,
+        db: Option<&Path>,
+        budget: Option<usize>,
+    ) -> Result<String, String> {
+        if db.is_none() || db != self.owner.as_deref() {
+            return Err("请先选择带有设计库的工程。".into());
+        }
+        if let Some(n) = budget {
+            if self.busy() || !(1..=8).contains(&n) {
+                return Err("请在空闲时选择 1 至 8 个候选。".into());
+            }
+            self.budget = n;
+            self.confirm = false;
+            return Ok(format!("已将候选上限设为 {n}，尚未启动搜索。"));
+        }
+        if let Some(root) = &self.observed {
+            return Ok(hold::progress_summary(root));
+        }
+        if let Some(job) = &self.task
+            && matches!(job.kind, Job::HoldLoop | Job::HoldReview | Job::HoldPreview)
+        {
+            return Ok(format!("{} · 运行中，等待完整证据。", job.kind.title()));
+        }
+        if let Some(v) = &self.result
+            && hold::is_report(v)
+        {
+            let db = db.ok_or("缺少工程")?;
+            let head = catalog::verified(db)?.ok_or("当前修订不可用")?.head;
+            if v["head"] != head && v["baseline"]["head"] != head {
+                return Err("当前修订已变化，需要重新核验。".into());
+            }
+            return hold::summary(v);
+        }
+        let state = if self.busy() {
+            "运行中"
+        } else if !self.error.is_empty() {
+            "遇到错误，请查看本页提示"
+        } else if let Some(r) = &self.result {
+            self.review.status(r)
+        } else {
+            "尚未运行"
+        };
+        Ok(format!(
+            "自动修复与收敛 · {state}\n当前最多搜索 {} 个候选。",
+            self.budget
+        ))
+    }
     pub(super) fn busy(&self) -> bool {
         self.task.is_some()
     }
@@ -163,7 +326,12 @@ impl Closure {
             return Err("请明确授权本次复验。".into());
         }
         let mut cmd = pdk::cli()?;
-        let parent = if kind == Job::Postfill {
+        let parent = if kind == Job::HoldReview {
+            comparison
+                .as_deref()
+                .ok_or("未选择复验结果目录")?
+                .to_owned()
+        } else if kind == Job::Postfill {
             trial(db)?.to_owned()
         } else {
             self.directory.clone().ok_or("请选择输出目录")?
@@ -183,6 +351,29 @@ impl Closure {
             return Err("输出不能写入原有数据库。".into());
         }
         match kind {
+            Job::HoldPreview => return Err("预览仅在本地内存计算".into()),
+            Job::HoldPlan => {
+                cmd.args(["db", if self.legacy { "plan-hold" } else { "plan-eco" }])
+                    .arg(db)
+                    .arg(&out)
+                    .arg(if self.legacy { "80" } else { "100" });
+            }
+            Job::HoldLoop => {
+                let (driver, hash) = self.adapter.as_ref().ok_or("未选择可信适配器")?;
+                cmd.args(["feedback", if self.legacy { "hold" } else { "eco" }])
+                    .arg(trial(db)?)
+                    .arg(&out)
+                    .arg(if self.legacy { "80" } else { "100" })
+                    .arg(driver)
+                    .arg(hash)
+                    .arg("--authorize-verify");
+            }
+            Job::HoldReview => {
+                out = parent;
+                cmd.args(["feedback", "hold-review"])
+                    .arg(trial(db)?)
+                    .arg(&out);
+            }
             Job::Postfill => {
                 out = parent.join("postfill");
                 if out.try_exists().map_err(|e| e.to_string())? {
@@ -249,6 +440,7 @@ impl Closure {
         self.result = None;
         self.error.clear();
         self.output = Some(out);
+        self.observed = None;
         self.task = Some(Pending {
             rx,
             time: Instant::now(),
@@ -264,7 +456,7 @@ impl Closure {
     ) -> Option<Command> {
         let mut cmd = None;
         ui.heading("自动修复与时序收敛");
-        ui.weak("使用独立副本。保持原始 RTL、单元库、SDC 和时序库，逐工况核对退化。");
+        ui.weak("保留原始 RTL、单元库与约束。每个方案独立实施和复验。");
         let db = project.and_then(|p| p.db.as_deref());
         if self.owner.as_deref() != db && !self.busy() {
             *self = Self {
@@ -285,10 +477,18 @@ impl Closure {
             }
             return cmd;
         };
-        ui.label(format!("基准    {}", db.display()));
+
         let verified = trial(db).is_ok();
         let timed = db.join("r5/timing.json").is_file();
+        if self.owner.as_deref() != Some(db) && self.busy() {
+            ui.label("原工程有后台任务，切回该工程可查看进度。");
+            return cmd;
+        }
         let idle = !blocked && !self.busy();
+        let inspected = self
+            .result
+            .as_ref()
+            .is_some_and(|r| r["schema"] == "siliconforge.hold-loop.v1");
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(idle, egui::Button::new("选择输出目录…"))
@@ -299,16 +499,116 @@ impl Closure {
                 self.confirm = false;
             }
             if let Some(d) = &self.directory {
-                ui.label(d.display().to_string());
+                ui.label(d.file_name().unwrap_or_default().to_string_lossy().as_ref())
+                    .on_hover_text(d.display().to_string());
             } else {
-                ui.weak("每轮自动新建独立文件或目录");
+                ui.weak("新任务自动创建目录")
+                    .on_hover_text(db.display().to_string());
             }
         });
         let mut start = None;
+        if verified && filled_db(db) {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                crate::theme::section(ui, "Hold ECO");
+                let prior = self.legacy;
+                ui.add_enabled_ui(idle && self.observed.is_none(), |ui| {
+                    ui.selectable_value(&mut self.legacy, false, "多策略 · MCMM");
+                    ui.selectable_value(&mut self.legacy, true, "金属负载 · 80 ps");
+                });
+                if prior != self.legacy {
+                    self.result = None;
+                    self.confirm = false;
+                    self.selected_mcmm.clear();
+                    self.diff = diff::Dialog::default();
+                }
+            });
+            ui.weak(if self.legacy {
+                "三份独立副本，Hold ≥ 80 ps。完整复验需单独授权。"
+            } else {
+                "Hold ≥ 100 ps     Setup ≥ 1.80 ns     面积增长 ≤ 1%     ·     独立副本，原版保留"
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(idle,egui::Button::new(Job::HoldPreview.title())).clicked()
+                    && let Err(e)=self.preview_hold(db,self.legacy){self.error=e;}
+                if ui.add_enabled(idle && self.directory.is_some(), egui::Button::new(Job::HoldPlan.title())).clicked() {
+                    start = Some((Job::HoldPlan,None));
+                    self.confirm=false;
+                }
+                if ui.add_enabled(idle, egui::Button::new(Job::HoldReview.title()))
+                    .on_hover_text("选取含 designs、a、b、c 的目录，重读每份原始证据并重新提取，不提交物理检查。")
+                    .clicked()
+                    && let Some(dir)=rfd::FileDialog::new().set_title("选择三方案结果目录").pick_folder() {
+                    if let Err(e)=self.observe(db,dir){self.error=e;}
+                    self.confirm=false;
+                }
+            });
+            if let Some(root) = self.observed.clone() {
+                if root.join("summary.json").is_file() && idle && start.is_none() {
+                    self.observed = None;
+                    start = Some((Job::HoldReview, Some(root)));
+                } else {
+                    hold::progress(ui, &root);
+                    if ui
+                        .small_button("停止跟踪")
+                        .on_hover_text("只停止查看进度，已提交的检查会继续。")
+                        .clicked()
+                    {
+                        self.observed = None;
+                    }
+                }
+            }
+            if let Some(job) = &self.task
+                && matches!(job.kind, Job::HoldLoop | Job::HoldReview | Job::HoldPreview)
+            {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(format!(
+                        "{}    {} s",
+                        job.kind.title(),
+                        job.time.elapsed().as_secs()
+                    ));
+                });
+                if job.kind == Job::HoldLoop
+                    && let Some(root) = &self.output
+                {
+                    hold::progress(ui, root);
+                }
+            }
+            if let Some(r) = &self.result
+                && hold::is_report(r)
+            {
+                let bound = r["head"]
+                    .as_str()
+                    .or_else(|| r["baseline"]["head"].as_str());
+                if catalog::verified(db)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    .map(|a| a.head.as_str())
+                    == bound
+                    && bound.is_some()
+                {
+                    cmd = hold::show(
+                        ui,
+                        r,
+                        self.output.as_deref().unwrap_or(db),
+                        db,
+                        &mut self.diff,
+                        &mut self.selected_mcmm,
+                    );
+                    self.diff.show(ui.ctx());
+                } else {
+                    ui.colored_label(ui.visuals().warn_fg_color, "工程修订已变化，请重新核验。");
+                }
+            }
+        }
         ui.add_space(8.);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.separator();
+        egui::CollapsingHeader::new("检查反馈与本地搜索").id_salt(("search-options",verified))
+        .default_open(!verified).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong("01    检查反馈与本地搜索");
             ui.horizontal_wrapped(|ui| {
                 ui.label("最多候选数");
                 ui.add_enabled(idle, egui::DragValue::new(&mut self.budget).range(1..=8));
@@ -348,9 +648,10 @@ impl Closure {
             }
         });
         ui.add_space(6.);
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.separator();
+        egui::CollapsingHeader::new("运行设置   ·   修改副本并执行 DRC / LVS / ERC")
+        .id_salt(("physical-options",inspected)).default_open(!inspected).show(ui,|ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong("02    自动修改副本并重新执行 DRC / LVS / ERC");
             ui.weak("物理检查已通过时可搜索时序候选。处理物理违规需加载与报错匹配的修复计划。");
             ui.add_enabled_ui(idle && verified, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -399,6 +700,13 @@ impl Closure {
                     &mut self.confirm,
                     "允许本轮执行所选 Python 适配器，向其配置的检查主机提交版图与网表",
                 );
+                if self.plan.is_none() && filled_db(db)
+                    && ui.add_enabled(self.directory.is_some() && self.confirm && self.adapter.is_some(),
+                        egui::Button::new(Job::HoldLoop.title()))
+                        .on_hover_text("授权本轮三份副本。重新生成并实施当前选定的三套方案，逐一填充、DRC、LVS、ERC、寄生提取和多工况 STA。")
+                        .clicked() {
+                    start=Some((Job::HoldLoop,None));
+                }
                 let job = if self.plan.is_some() {
                     Job::Repair
                 } else {
@@ -421,7 +729,9 @@ impl Closure {
             self.error = e;
         }
         ui.add_space(6.);
-        if let Some(t) = &self.task {
+        if let Some(t) = &self.task
+            && !matches!(t.kind, Job::HoldLoop | Job::HoldReview | Job::HoldPreview)
+        {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(format!(
@@ -435,8 +745,14 @@ impl Closure {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         if let Some(out) = &self.output {
-            ui.label(format!("本轮输出    {}", out.display()));
-            if let Some(r) = &self.result {
+            ui.weak(format!(
+                "本轮输出    {}",
+                out.file_name().unwrap_or_default().to_string_lossy()
+            ))
+            .on_hover_text(out.display().to_string());
+            if let Some(r) = &self.result
+                && !hold::is_report(r)
+            {
                 report(ui, r, &self.review);
                 if r["accepted"] == true
                     && r["project"] == "best/project.json"

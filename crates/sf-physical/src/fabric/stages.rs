@@ -349,6 +349,7 @@ impl<'a> Design<'a> {
 
     fn stream(&self, out: &Path) -> Result<Value> {
         let (t, c, layout, die, s) = (&self.input.t, &self.c, &self.layout, self.die, &self.synth);
+        layout.check_hold_wires(t)?;
         let spec = Assembly {
             top: c.top.clone(),
             dbu_per_micron: t.dbu_per_micron,

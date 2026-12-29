@@ -1,5 +1,13 @@
 # SiliconForge Studio
 
+**v0.25.0** · [多策略 ECO 与版图对比](docs/agent-center.md#v0250) · 在三个独立副本上复验，按最差时序、物理检查与面积筛选，逐网检查版图差异。[外部寄生提取](docs/extractor.md)
+
+[桌面工作区](docs/studio.md) · [设计规范](DESIGN.md) · Ctrl+K 搜索工具或工程，Ctrl+B 切换导航。
+
+**v0.23 Agent 中心**　在 **连接管理** 中接入本地 Codex、Qwen 和兼容 Chat Completions 的 API。在 **任务编排** 输入中英文指令，核对计划后启动。Codex 与托管的 Qwen 可在本机逐阶段决策。远程复核需单次授权，发送范围限于预览的标准化摘要。[连接与副本修复示例](docs/agent-center.md)
+
+**v0.22 统一验证**　在 **验证管理器** 中运行四态 RTL 与门级仿真、综合与布线后等价、SDF 延时反标，查看 STA 和物理检查结果。Agent 可为内置参考设计生成自检 Testbench，点击问题可跳转到 RTL 或定位版图，在独立副本上修复受支持的故障并复验。[操作说明与可复现实例](docs/verification.md)。
+
 **v0.21 逻辑验证**　在 **RTL 编辑** 里高亮 Verilog，点击错误跳到对应行列，直接仿真草稿并查看波形。在 **逻辑综合** 里做综合后等价检查和门级仿真，在 **布线** 里对重建的网表再次证明。点击 **串联检查** 可以连续执行这三项。[六周期计数器、RV32I 参考激励及安装说明](docs/logic.md)。Rust 编辑器可离线使用，仿真和证明需要另装 Python、Yosys 和求解器。
 
 **v0.20 流水线与时序**　新增[五级流水线 RV32I](examples/rv32pipe/README.md)、[MiniSoC 自检](examples/minisoc/README.md)、寄存器数据端延迟链和时序加权分区。打开 **验证管理器 → 本地分析** 可执行[多工况 SPEF 回标](docs/backannotation.md)和[接触电阻与活动率分析](docs/power.md)。[提取预算预检](docs/extractor.md)可以在 Linux 运行工具前核对可用资源。一次本地流水线试验在填充后内部 RC 估算下达到 100 MHz，完整独立提取及时序复核尚未通过。

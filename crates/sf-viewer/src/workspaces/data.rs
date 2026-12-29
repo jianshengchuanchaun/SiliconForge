@@ -303,6 +303,13 @@ pub(super) struct Net {
 pub(super) struct Results {
     pub revision: usize,
     pub heads: [String; 6],
+    pub(super) verification_head: Option<String>,
+    pub layout_pin: String,
+    pub checked_pin: String,
+    pub physical: Value,
+    pub physical_error: Option<String>,
+    pub receipts: Vec<(PathBuf, Result<Value>)>,
+    pub latest_repair: Option<usize>,
     pub synth: Value,
     pub rows: usize,
     pub cells: Vec<Cell>,
@@ -311,6 +318,7 @@ pub(super) struct Results {
     pub route: Value,
     pub nets: Vec<Net>,
     pub timing: Value,
+    pub timing_pin: String,
     pub postfill: Option<Postfill>,
     pub postfill_error: Option<String>,
 }
@@ -318,6 +326,7 @@ pub(super) struct Results {
 pub(crate) struct Postfill {
     pub root: PathBuf,
     pub timing: Value,
+    pub timing_pin: String,
     pub delta_ff: f64,
 }
 
@@ -363,19 +372,123 @@ fn clean(t: &Value) -> bool {
         })
 }
 
+// sf-sta selects an independent minimum for each path type. Recheck the
+// named row against every corner before using it as an aggregate.
+pub(super) fn worst_corner(t: &Value, key: &str) -> Result<Option<usize>> {
+    let Some(rows) = t.get("corners") else {
+        if t["corner"] == "multi" {
+            return Err("多工况时序报告缺少明细。".into());
+        }
+        return Ok(None);
+    };
+    let rows = rows
+        .as_array()
+        .filter(|rows| (1..=16).contains(&rows.len()))
+        .ok_or("时序报告需要 1 至 16 个工况。")?;
+    let summary = &t[key];
+    let worst = summary["wns_ns"].as_f64().ok_or("综合最差裕量缺失。")?;
+    let mut names = BTreeSet::new();
+    let mut found = None;
+    for (i, row) in rows.iter().enumerate() {
+        let name = row["corner"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty())
+            .ok_or("缺少时序工况名称。")?;
+        let check = &row[key];
+        let score = check["wns_ns"].as_f64().ok_or("时序工况缺少裕量。")?;
+        if !names.insert(name) || (!check["corner"].is_null() && check["corner"] != name) {
+            return Err("工况名称重复或路径归属不符。".into());
+        }
+        if score < worst {
+            return Err("综合最差裕量高于工况明细中的最小值。".into());
+        }
+        if summary["corner"] == name {
+            if score != worst
+                || [
+                    "endpoints",
+                    "violations",
+                    "tns_ns",
+                    "startpoint",
+                    "endpoint",
+                    "critical_path",
+                ]
+                .iter()
+                .any(|field| summary.get(*field).is_some_and(|v| v != &check[*field]))
+            {
+                return Err("综合最差路径与对应工况明细不一致。".into());
+            }
+            found = Some(i + 1);
+        }
+    }
+    found
+        .map(Some)
+        .ok_or_else(|| "综合最差路径没有对应的工况。".into())
+}
+
 fn timing_passed(t: &Value) -> Result<bool> {
+    if t["schema"] == "siliconforge.sta.v1" {
+        for mode in ["setup", "hold"] {
+            worst_corner(t, mode)?;
+        }
+    }
+    let corners = t.get("corners").and_then(Value::as_array);
+    if corners.is_some_and(|rows| rows.iter().any(|c| c["status"] == "PASS" && !clean(c))) {
+        return Err("单个工况的通过结论与时序明细冲突".into());
+    }
     match t["status"].as_str() {
         Some("INCONCLUSIVE" | "FAIL") => Ok(false),
         Some("PASS")
             if clean(t)
-                && t["corners"]
-                    .as_array()
-                    .is_some_and(|c| !c.is_empty() && c.iter().all(clean)) =>
+                && (t.get("corners").is_none()
+                    || corners.is_some_and(|c| !c.is_empty() && c.iter().all(clean))) =>
         {
             Ok(true)
         }
         _ => Err("通过结论与工况明细冲突".into()),
     }
+}
+
+// A corner name alone cannot distinguish changed operating conditions.
+// Synthetic bundles can omit the nominal values and source digest on both sides.
+pub(super) fn same_corner(a: &Value, b: &Value) -> bool {
+    a["corner"].as_str().is_some_and(|s| !s.trim().is_empty())
+        && [
+            "corner",
+            "source_sha256",
+            "library_sha256",
+            "mapped_sha256",
+            "sdc_sha256",
+            "synthetic",
+            "top",
+        ]
+        .iter()
+        .all(|k| a[*k] == b[*k])
+        && ["nominal_c", "nominal_v", "period_ns"].iter().all(|k| {
+            (a[*k].is_null() && b[*k].is_null())
+                || a[*k].as_f64().is_some_and(|v| Some(v) == b[*k].as_f64())
+        })
+}
+
+pub(super) fn timing_pairs<'a>(
+    before: &'a Value,
+    after: &'a Value,
+) -> Result<Vec<(&'a Value, &'a Value)>> {
+    let old = before["corners"].as_array().ok_or("缺少填充前时序工况")?;
+    let new = after["corners"].as_array().ok_or("缺少填充后时序工况")?;
+    if !(1..=16).contains(&old.len()) || old.len() != new.len() {
+        return Err("填充前后需有相同的 1 至 16 个独立工况。".into());
+    }
+    let mut names = BTreeSet::new();
+    old.iter()
+        .zip(new)
+        .map(|(a, b)| {
+            let name = a["corner"].as_str().ok_or("缺少时序工况名称。")?;
+            if !names.insert(name) || !same_corner(a, b) {
+                return Err("填充前后工况重复或输入不匹配，不能逐工况比较。".into());
+            }
+            Ok((a, b))
+        })
+        .collect()
 }
 
 fn check_comparison(before: &Value, after: &Value, m: &Value, delta: f64) -> Result<()> {
@@ -430,14 +543,8 @@ fn check_comparison(before: &Value, after: &Value, m: &Value, delta: f64) -> Res
             }
         }
     }
-    let old = before["corners"].as_array().ok_or("缺少填充前时序工况")?;
-    let new = after["corners"].as_array().ok_or("缺少填充后时序工况")?;
-    if old.is_empty() || old.len() != new.len() {
-        return Err("填充前后工况数量不符".into());
-    }
-    for (a, b) in old.iter().zip(new) {
+    for (a, b) in timing_pairs(before, after)? {
         if [
-            "corner",
             "period_ns",
             "library_sha256",
             "mapped_sha256",
@@ -590,9 +697,54 @@ impl Postfill {
         Ok(Some(Self {
             root,
             timing: after,
+            timing_pin: m["files"]["timing.json"]
+                .as_str()
+                .ok_or("缺少时序摘要")?
+                .into(),
             delta_ff: pex.total_delta_ff,
         }))
     }
+}
+
+// A verify revision can follow either stream (r5) or STA (r6). A broken
+// optional receipt must not make a valid RTL or routed snapshot unusable.
+fn physical_snapshot(
+    db: &Path,
+    n: usize,
+    project: &str,
+    parent: &Value,
+    layout: &Value,
+    top: &Value,
+    sta: &Value,
+) -> Result<Option<(String, Value, String)>> {
+    let dir = path(db, &format!("r{n}"))?;
+    if !dir.try_exists().map_err(|_| "无法读取验证版本")? {
+        return Ok(None);
+    }
+    let raw = read(&path(&dir, "manifest.json")?, 1)?;
+    let m = parse(&raw)?;
+    let d = &m["data"];
+    let checked = d["checked_sha256"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("缺少受检版图摘要。")?;
+    if m["schema"] != "siliconforge.revision.v1"
+        || m["stage"] != "verify"
+        || m["revision"] != n
+        || &m["parent"] != parent
+        || d["release_allowed"] != false
+        || d["project_sha256"] != project
+        || !layout.is_string()
+        || &d["layout_sha256"] != layout
+        || (n == 6
+            && (d["timing"]["binding"] != sta["binding"] || d["timing"]["status"] != sta["status"]))
+    {
+        return Err("物理验证与当前工程、时序或版图不匹配。".into());
+    }
+    let summary = sf_agent::read_checked_snapshot(&dir, &m, top)
+        .map_err(|_| "验证清单、检查输入或报告文件不一致。")?;
+    pinned(db, "r4/artifacts/layout.gds", layout, 512)?;
+    Ok(Some((checked.to_owned(), summary, digest(&raw))))
 }
 
 impl Results {
@@ -602,6 +754,7 @@ impl Results {
         let mut rev = 0;
         let mut state = None;
         let mut layout = Value::Null;
+        let mut stream_top = Value::Null;
         let mut build_pin = Value::Null;
         let mut spef_pin = Value::Null;
         for (n, stage) in ["init", "synth", "place", "route", "stream", "sta"]
@@ -609,14 +762,11 @@ impl Results {
             .enumerate()
         {
             let dir = path(db, &format!("r{n}"))?;
-            if n > 0 && !dir.exists() {
+            if (n == 5 && design.project.get("timing").is_none()) || (n > 0 && !dir.exists()) {
                 break;
             }
             let bytes = read(&path(&dir, "manifest.json")?, 1)?;
             let m = parse(&bytes)?;
-            if n == 5 && m["stage"] == "verify" && design.project.get("timing").is_none() {
-                break;
-            }
             if m["schema"] != "siliconforge.revision.v1"
                 || m["parent"] != parent
                 || m["revision"] != n
@@ -627,6 +777,7 @@ impl Results {
                 return Err(format!("r{n} 与当前工程或上游阶段不匹配"));
             }
             if n == 4 {
+                stream_top = m["data"]["summary"]["top"].clone();
                 build_pin = m["files"]["artifacts/build.json"].clone();
                 layout = m["data"]["layout_sha256"].clone();
                 if !layout.is_string() || layout != m["files"]["artifacts/layout.gds"] {
@@ -658,6 +809,11 @@ impl Results {
                 {
                     return Err("时序报告未绑定此工程、约束或布线结果".into());
                 }
+                timing_passed(&t)?;
+                result.timing_pin = m["files"]["timing.json"]
+                    .as_str()
+                    .ok_or("缺少时序摘要")?
+                    .into();
                 result.timing = t;
             }
             result.heads[n] = digest(&bytes);
@@ -665,6 +821,29 @@ impl Results {
             rev = n;
         }
         result.revision = rev;
+        result.layout_pin = layout.as_str().unwrap_or_default().to_owned();
+        if rev == 5 || (rev == 4 && design.project.get("timing").is_none()) {
+            match physical_snapshot(
+                db,
+                rev + 1,
+                &design.sha,
+                &parent,
+                &layout,
+                &stream_top,
+                &result.timing,
+            ) {
+                Ok(Some((pin, summary, head))) => {
+                    result.verification_head = Some(head);
+                    result.checked_pin = pin;
+                    result.physical = summary;
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    result.physical_error =
+                        Some(format!("r{} 验证清单、输入或报告未通过校验。", rev + 1))
+                }
+            }
+        }
         if let Some((dir, hash, stage)) = state {
             let data = pinned(&dir, "state.json", &hash, 256)?;
             let state: State =
@@ -734,9 +913,41 @@ impl Results {
                     .collect();
             }
         }
-        match Postfill::load(db, design, &result.timing, &parent, &build_pin, &spef_pin) {
-            Ok(postfill) => result.postfill = postfill,
-            Err(e) => result.postfill_error = Some(e),
+        if let Some(dir) = db.parent() {
+            let mut newest = None;
+            for name in [
+                "verification-suite",
+                "diagnostic-wrong-gate",
+                "diagnostic-swap-outputs",
+                "diagnostic-missing-via",
+            ] {
+                let root = dir.join(name);
+                if root.join("manifest.json").is_file() {
+                    let report = logic::receipt(&root, &result, design);
+                    if report.as_ref().is_ok_and(|r| r["stage"] == "repair") {
+                        let modified = root
+                            .join("manifest.json")
+                            .symlink_metadata()
+                            .and_then(|m| m.modified())
+                            .ok();
+                        if result.latest_repair.is_none() || modified > newest {
+                            newest = modified;
+                            result.latest_repair = Some(result.receipts.len());
+                        }
+                    }
+                    result.receipts.push((root, report));
+                }
+            }
+        }
+        if result.physical_error.is_some() {
+            if db.parent().is_some_and(|p| p.join("postfill").exists()) {
+                result.postfill_error = Some("物理验证记录未采信，无法关联填充后时序。".into());
+            }
+        } else {
+            match Postfill::load(db, design, &result.timing, &parent, &build_pin, &spef_pin) {
+                Ok(postfill) => result.postfill = postfill,
+                Err(e) => result.postfill_error = Some(e),
+            }
         }
         Ok(result)
     }
@@ -745,6 +956,61 @@ pub(super) struct Loaded {
     pub inputs: Inputs,
     pub results: Results,
     pub db_error: Option<String>,
+}
+impl Loaded {
+    // Run on the reader thread, after any expensive stage/report reads. The
+    // same pathname can refer to a new project by the time the read finishes.
+    pub(super) fn confirm_source(
+        &self,
+        project: Option<&Path>,
+        db: Option<&Path>,
+        project_pin: Option<&str>,
+        head_pin: Option<&str>,
+    ) -> Result<()> {
+        let changed = "读取期间工程或设计库已变更，请刷新后重试。";
+        let mismatch = "当前输入或设计库与最近工程快照不一致，请核对工程版本。";
+        if project_pin.is_some_and(|pin| pin != self.inputs.sha) {
+            return Err(mismatch.into());
+        }
+        let source = match project {
+            Some(p) => p.to_owned(),
+            None => path(db.ok_or(mismatch)?, "r0/inputs/project.json")?,
+        };
+        if Inputs::load(&source, self.inputs.snapshot)?.sha != self.inputs.sha {
+            return Err(changed.into());
+        }
+        let Some(db) = db.filter(|_| self.db_error.is_none()) else {
+            // An unbound RTL-only project can still expose implementation errors.
+            return if head_pin.is_some() {
+                Err(mismatch.into())
+            } else {
+                Ok(())
+            };
+        };
+        let r = &self.results;
+        let head = r.verification_head.as_ref().unwrap_or(&r.heads[r.revision]);
+        if head_pin.is_some_and(|pin| pin != head || r.physical_error.is_some()) {
+            return Err(mismatch.into());
+        }
+        let heads = r.heads[..=r.revision]
+            .iter()
+            .chain(r.verification_head.iter());
+        for (n, expected) in heads.enumerate() {
+            if digest(&read(&path(db, &format!("r{n}/manifest.json"))?, 1)?) != *expected {
+                return Err(changed.into());
+            }
+        }
+        let next = r.revision + 1;
+        if r.verification_head.is_none()
+            && r.physical_error.is_none()
+            && path(db, &format!("r{next}/manifest.json"))?
+                .try_exists()
+                .map_err(|_| changed)?
+        {
+            return Err(changed.into());
+        }
+        Ok(())
+    }
 }
 pub(super) fn load(project: Option<&Path>, db: Option<&Path>) -> Result<Loaded> {
     let inputs = if let Some(file) = project {
@@ -775,11 +1041,149 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // This fixture exercises byte bindings only. No external checker is run.
+    fn exercise_receipt(revision: usize, filled: bool) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().canonicalize().unwrap();
+        let db = tmp.join(format!("sf-receipt-{}-{stamp}", std::process::id()));
+        fs::create_dir(&db).unwrap();
+        let dir = db.join(format!("r{revision}"));
+        let base = digest(b"base");
+        let top = serde_json::json!("example");
+        let parent = json!(digest(b"parent"));
+        let timing = json!({"binding":{"stage":"pre_fill_routing"},"status":"PASS"});
+        let load = || {
+            physical_snapshot(
+                &db,
+                revision,
+                "project",
+                &parent,
+                &json!(base),
+                &top,
+                &timing,
+            )
+        };
+        assert!(load().unwrap().is_none());
+        fs::create_dir(&dir).unwrap();
+        write(&db, "r4/artifacts/layout.gds", b"base").unwrap();
+        let mut files = json!({});
+        let mut put = |name: &str, bytes: &[u8]| {
+            write(&dir, name, bytes).unwrap();
+            let hash = digest(bytes);
+            files[name] = json!(hash);
+            hash
+        };
+        let layout = put("input.gds", if filled { b"filled" } else { b"base" });
+        let source = put("source.cdl", b"reference");
+        let mut hashes = json!({});
+        for name in [
+            "drc.summary",
+            "drc.log",
+            "drc.results",
+            "lvs.report",
+            "lvs.log",
+            "ERC_results.rep",
+            "ERC_results.asc",
+        ] {
+            hashes[name] = json!(put(&format!("checked/{name}"), name.as_bytes()));
+        }
+        if filled {
+            put("fill-report.json",json!({"before":base,"after":layout,"release_allowed":false,"changes":{"M1":[0,1]}}).to_string().as_bytes());
+        }
+        let deck = digest(b"deck");
+        let active = digest(b"active");
+        let mut run = json!({"schema":"siliconforge.signoff.v1","scope":"hierarchical_block",
+            "mode":"both","release_allowed":false,"outcome":"CHECKED","run_id":"test",
+            "cell":top,"source_primary":top,"input_sha256":{"input.gds":layout,"source.cdl":source},
+            "kit":{"reference_sha256":layout,"source_sha256":source,"stack_confirmed":true,
+                "cell":top,"stack":"example","deck_hashes":{"drc":deck,"lvs":deck}},
+            "checked":{"report_sha256":hashes,"layout_sha256":layout}});
+        for key in ["drc", "lvs", "erc"] {
+            run["checked"][key] = json!({"status":"PASS","count":0,"exit_code":0,"deck_sha256":deck,
+                "rules":{"A":0},"evidence":{"primary":top,"layout_primary":top,"source_primary":top,
+                "checks_not_executed":0,"checks_executed":1,"checks_complete":true,
+                "executed_rules_sha256":active,"expected_rules_sha256":active,
+                "database_sha256":hashes["ERC_results.asc"]}});
+        }
+        put("result.json", run.to_string().as_bytes());
+        let summary = json!({"drc":"PASS","lvs":"PASS","erc":"PASS","drc_count":0,"lvs_count":0,"erc_count":0,
+            "stack":"example","stack_confirmed":true,"run_id":"test","scope":"hierarchical_block","origin":"operator_import",
+            "checks_not_executed":0,"source_sha256":source,"external_voltage_assumptions":null,
+            "drc_checks":1,"erc_checks":1,"drc_rules":{"A":0}});
+        let manifest = json!({"files":files,"parent":parent,"schema":"siliconforge.revision.v1",
+            "stage":"verify","revision":revision,"data":{"checked_sha256":layout,"project_sha256":"project",
+            "layout_sha256":base,"timing":if revision==6 {timing.clone()}else{Value::Null},"summary":{"top":top},
+            "verification":summary,"release_allowed":false}});
+        let save = |m: &Value| fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        save(&manifest);
+        let (actual, record, head) = load().unwrap().unwrap();
+        assert_eq!(head, digest(manifest.to_string().as_bytes()));
+        assert_eq!(layout, actual);
+        assert_eq!(record, summary);
+        for (pointer, value) in [
+            ("/parent", json!("other")),
+            ("/data/project_sha256", json!("other")),
+            ("/data/verification/drc_count", json!(1)),
+            ("/data/verification/checks_not_executed", json!(42)),
+            ("/files/result.json", Value::Null),
+        ] {
+            let mut m = manifest.clone();
+            *m.pointer_mut(pointer).unwrap() = value;
+            save(&m);
+            assert!(load().is_err(), "{pointer}");
+        }
+        let mut empty = manifest.clone();
+        empty["data"]["checked_sha256"] = Value::Null;
+        empty["files"]["input.gds"] = Value::Null;
+        save(&empty);
+        assert!(load().is_err());
+        save(&manifest);
+        for file in [
+            "input.gds",
+            "source.cdl",
+            "result.json",
+            "checked/drc.results",
+            "checked/lvs.report",
+            "checked/ERC_results.asc",
+        ] {
+            let file = dir.join(file);
+            let original = fs::read(&file).unwrap();
+            fs::write(&file, b"stale").unwrap();
+            assert!(load().is_err(), "{file:?}");
+            fs::write(&file, &original).unwrap();
+        }
+        if filled {
+            fs::write(dir.join("fill-report.json"), b"stale").unwrap();
+            assert!(load().is_err());
+        }
+        assert_eq!(db.canonicalize().unwrap().parent(), Some(tmp.as_path()));
+        fs::remove_dir_all(db).unwrap();
+    }
+
+    #[test]
+    fn evidence_boundary_untimed_verify_after_stream() {
+        exercise_receipt(5, false);
+    }
+
+    #[test]
+    fn evidence_boundary_timed_verify_after_fill() {
+        exercise_receipt(6, true);
+    }
+
     #[test]
     fn postfill_pass_requires_clean_totals_and_all_corners() {
         let path = json!({"wns_ns":0.02,"tns_ns":0.0,"endpoints":4,"violations":0});
         let mut t = json!({"status":"PASS","max_slew_violations":0,"max_cap_violations":0,
             "clamped_lookups":0,"setup":path,"hold":path});
+        // Single-corner pre-fill STA has no corners field.
+        assert!(timing_passed(&t).unwrap());
+        t["setup"]["wns_ns"] = json!(-1e-14);
+        assert!(timing_passed(&t).is_err());
+        t["setup"]["wns_ns"] = json!(-0.0);
+        assert!(timing_passed(&t).unwrap());
         t["corners"] = json!([t, t, t]);
         assert!(timing_passed(&t).unwrap());
         for (ptr, bad) in [
@@ -804,6 +1208,8 @@ mod tests {
             t["status"] = status.into();
             assert!(!timing_passed(&t).unwrap());
         }
+        t["corners"][0]["hold"]["wns_ns"] = json!(-1e-14);
+        assert!(timing_passed(&t).is_err());
     }
 
     #[test]
@@ -812,6 +1218,7 @@ mod tests {
         let rc =
             json!({"total_cap_ff":10.0,"total_res_ohm":100.0,"sections":5,"spef_sha256":"base"});
         let mut pre = json!({"schema":"siliconforge.sta.v1","top":"counter","corner":"ss","estimated":true,
+            "nominal_c":125.0,"nominal_v":0.7,"source_sha256":"source",
             "synthetic":true,"release_allowed":false,"status":"PASS","period_ns":2.5,
             "max_slew_violations":0,"max_cap_violations":0,"clamped_lookups":0,
             "setup":check,"hold":check,"parasitics":rc,"library_sha256":"lib","mapped_sha256":"mapped",
@@ -833,6 +1240,9 @@ mod tests {
             ("/release_allowed", json!(true)),
             ("/setup/wns_ns", json!(-0.1)),
             ("/parasitics/spef_sha256", json!("other")),
+            ("/corners/0/nominal_c", json!(-40)),
+            ("/corners/0/nominal_v", json!(0.8)),
+            ("/corners/0/source_sha256", json!("other")),
             ("/corners/0/sdc_sha256", json!("other")),
             ("/corners/0/hold/endpoints", json!(3)),
             ("/corners/0/parasitics/total_res_ohm", json!(120.0)),

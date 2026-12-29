@@ -1,7 +1,7 @@
 //! A draft-only Verilog editor. All cursor indices are Unicode character
 //! offsets. Never reformat the source to add highlighting or line numbers.
 use super::*;
-use crate::theme::color;
+use crate::theme::{self, color};
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use sf_physical::synthesis::{RtlDiagnostic, check_rtl};
 use std::sync::Arc;
@@ -10,6 +10,7 @@ const INK: Color32 = Color32::from_rgb(231, 240, 249);
 const PURPLE: Color32 = Color32::from_rgb(188, 164, 252);
 const ERROR: Color32 = Color32::from_rgb(255, 146, 132);
 const MAX_SECTIONS: usize = 32_768;
+const MAX_OUTLINE: usize = 32;
 type Outline = Vec<(String, usize, usize)>;
 
 // Continue coloring incomplete drafts even after an error. Comments and
@@ -74,12 +75,12 @@ fn highlight(ui: &Ui, source: &str, font: &egui::FontId, outline: &mut Outline) 
             job.append(rest, 0., TextFormat::simple(font.clone(), color(ui, INK)));
         }
         // Continue indexing declarations even after colors fall back to plain text.
-        if job.sections.len() > MAX_SECTIONS && outline.len() >= 32 {
+        if job.sections.len() > MAX_SECTIONS && outline.len() >= MAX_OUTLINE {
             break;
         }
         let (s, tone) = token(rest);
         let length = s.chars().count();
-        if outline.len() < 32 && tone != MUTED && !s.trim().is_empty() {
+        if outline.len() < MAX_OUTLINE && tone != MUTED && !s.trim().is_empty() {
             if module
                 && tone == INK
                 && s.len() <= 128
@@ -152,13 +153,16 @@ impl Snapshot {
                 hint(ui, "正在编辑，停顿后自动检查…");
             }
             Some(Ok(())) => {
-                ui.colored_label(color(ui, ACCENT), "语法通过  ·  Verilog 子集")
+                ui.colored_label(theme::palette(ui).good, "语法通过  ·  Verilog 子集")
                     .on_hover_text("仅检查语法。位宽、驱动、层次和映射由综合继续检查。");
             }
             Some(Err(issue)) => {
                 let title = format!("第 {} 行，第 {} 列", issue.line, issue.column);
                 let go = ui
-                    .link(RichText::new(title).color(color(ui, ERROR)))
+                    .add(
+                        egui::Button::new(RichText::new(title).color(color(ui, ERROR)).underline())
+                            .frame(false),
+                    )
                     .on_hover_text("定位到首个语法问题或不支持的语法")
                     .clicked();
                 ui.colored_label(color(ui, ERROR), diagnostic_text(&issue.message))
@@ -172,7 +176,7 @@ impl Snapshot {
     }
 }
 
-fn diagnostic_text(message: &str) -> String {
+pub(super) fn diagnostic_text(message: &str) -> String {
     match message {
         "Unterminated RTL comment." => "块注释缺少 */".into(),
         "Expected a simple Verilog identifier" => "此处需要 Verilog 标识符".into(),
@@ -183,7 +187,7 @@ fn diagnostic_text(message: &str) -> String {
     }
 }
 
-fn selection(source: &str, issue: &RtlDiagnostic) -> (usize, usize) {
+pub(super) fn selection(source: &str, issue: &RtlDiagnostic) -> (usize, usize) {
     let start = source[..issue.byte_offset].chars().count();
     let rest = &source[issue.byte_offset..];
     let len = rest
@@ -194,10 +198,36 @@ fn selection(source: &str, issue: &RtlDiagnostic) -> (usize, usize) {
     (start, start + len.max(usize::from(!rest.is_empty())))
 }
 
-fn gutter(ui: &Ui, edit: &egui::text_edit::TextEditOutput, issue: Option<&RtlDiagnostic>) {
+fn gutter(
+    ui: &Ui,
+    edit: &egui::text_edit::TextEditOutput,
+    margin: egui::Margin,
+    issue: Option<&RtlDiagnostic>,
+) {
     let rows = &edit.galley.rows;
     let pos = edit.galley_pos;
     let clip = ui.clip_rect();
+    let p = theme::palette(ui);
+    // Keep the tint inside the editor border and away from the text caret.
+    let rail = (edit.response.rect + margin)
+        .shrink(1.)
+        .with_max_x(pos.x - 8.);
+    ui.painter().rect_filled(rail, 0, theme::tool_surface(ui));
+    ui.painter().vline(
+        rail.right(),
+        rail.y_range(),
+        egui::Stroke::new(1.0_f32, p.border),
+    );
+    let current = edit
+        .cursor_range
+        .filter(|_| {
+            edit.response.has_focus()
+                || ui.ctx().data(|d| {
+                    d.get_temp::<egui::Rect>(egui::Id::new("sf.chat.bounds"))
+                        .is_some()
+                })
+        })
+        .map(|r| r.primary.rcursor.row);
     let first = rows.partition_point(|row| row.rect.bottom() + pos.y < clip.top());
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     for (idx, row) in rows.iter().enumerate().skip(first) {
@@ -205,9 +235,28 @@ fn gutter(ui: &Ui, edit: &egui::text_edit::TextEditOutput, issue: Option<&RtlDia
             break;
         }
         let error = issue.filter(|e| e.line == idx + 1);
-        let fg = color(ui, if error.is_some() { ERROR } else { MUTED });
+        let active = current == Some(idx);
+        let fg = if error.is_some() {
+            color(ui, ERROR)
+        } else if active {
+            p.text
+        } else {
+            p.muted
+        };
+        if active {
+            let band = egui::Rect::from_x_y_ranges(
+                rail.x_range(),
+                row.rect.translate(pos.to_vec2()).y_range(),
+            );
+            ui.painter().rect_filled(band, 0, theme::active_fill(ui));
+            ui.painter().vline(
+                band.left() + 1.,
+                band.y_range(),
+                egui::Stroke::new(2.0_f32, theme::active_ink(ui)),
+            );
+        }
         ui.painter().text(
-            egui::pos2(pos.x - 12., pos.y + row.rect.center().y),
+            egui::pos2(rail.right() - 7., pos.y + row.rect.center().y),
             egui::Align2::RIGHT_CENTER,
             idx + 1,
             font.clone(),
@@ -219,6 +268,47 @@ fn gutter(ui: &Ui, edit: &egui::text_edit::TextEditOutput, issue: Option<&RtlDia
                 [start, start + egui::vec2(font.size * 0.7, 0.)],
                 egui::Stroke::new(2.0_f32, fg),
             );
+        }
+    }
+}
+
+fn module_links(ui: &mut Ui, form: &mut Controls) {
+    let names = &form.rtl_index;
+    ui.label(
+        RichText::new("模块索引")
+            .small()
+            .color(theme::palette(ui).muted),
+    );
+    theme::count_badge(ui, names.len())
+        .on_hover_text(format!("显示草稿中可定位的前 {MAX_OUTLINE} 个模块声明"));
+    // A long outline must not displace the entire editing surface.
+    if names.len() > 4 || names.iter().map(|(s, ..)| s.len()).sum::<usize>() > 56 {
+        ui.menu_button("跳转模块…", |ui| {
+            ui.set_width(280.);
+            egui::ScrollArea::vertical()
+                .max_height(240.)
+                .show(ui, |ui| {
+                    for (name, a, b) in names {
+                        if ui
+                            .add(egui::Button::new(RichText::new(name).monospace()).truncate())
+                            .on_hover_text(name)
+                            .clicked()
+                        {
+                            form.outline = Some((*a, *b));
+                            ui.close_menu();
+                        }
+                    }
+                });
+        });
+    } else {
+        for (name, a, b) in names {
+            if ui
+                .link(RichText::new(name).monospace())
+                .on_hover_text("定位到 module 声明")
+                .clicked()
+            {
+                form.outline = Some((*a, *b));
+            }
         }
     }
 }
@@ -244,20 +334,19 @@ pub(super) fn editor(
         .unwrap_or_else(|| Snapshot::new(ui, &draft.rtl, &mut form.rtl_index, now));
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(file).strong());
-        for (name, a, b) in &form.rtl_index {
-            if ui.link(name).on_hover_text("定位到 module 声明").clicked() {
-                form.outline = Some((*a, *b));
-            }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
+        let tab = ui
+            .add(egui::Label::new(RichText::new(file).strong()).truncate())
+            .on_hover_text(file);
+        theme::active_line(ui, tab.rect.expand2(egui::vec2(0., 3.)));
+        ui.add_space(6.);
+        module_links(ui, form);
+        ui.separator();
         if let Some(range) = snapshot.status(ui, now) {
             form.outline = Some(range);
         }
     });
 
-    let height = (ui.available_height() - 68.).clamp(230., 780.);
+    let height = (ui.available_height() - 44.).clamp(230., 1200.);
     let mut cursor = String::new();
     egui::ScrollArea::both()
         .max_height(height)
@@ -269,15 +358,17 @@ pub(super) fn editor(
                 }
                 ui.fonts(|f| f.layout_job((*snapshot.layout).clone()))
             };
+            let margin = egui::Margin {
+                left: (font.size * 5.) as i8,
+                ..egui::Margin::symmetric(5, 6)
+            };
             let mut out = egui::TextEdit::multiline(&mut draft.rtl)
                 .code_editor()
-                .margin(egui::Margin {
-                    left: (font.size * 5.) as i8,
-                    ..egui::Margin::symmetric(5, 4)
-                })
+                .margin(margin)
                 .layouter(&mut layouter)
                 .desired_width(f32::INFINITY)
-                .desired_rows(14)
+                .min_size(egui::vec2(0., height))
+                .desired_rows(1)
                 .char_limit(1 << 20)
                 .show(ui);
             if out.response.changed() {
@@ -289,7 +380,17 @@ pub(super) fn editor(
                 .check
                 .as_ref()
                 .and_then(|check| check.as_ref().err());
-            gutter(ui, &out, issue);
+            // TextEdit hides cursor_range on losing focus. Keep the location visible
+            // while the operator types their next instruction in the chat dock.
+            if out.cursor_range.is_none()
+                && ui.ctx().data(|d| {
+                    d.get_temp::<bool>(egui::Id::new("sf.chat.typing"))
+                        .unwrap_or(false)
+                })
+            {
+                out.cursor_range = out.state.cursor.range(&out.galley);
+            }
+            gutter(ui, &out, margin, issue);
             if let Some((a, b)) = form.outline.take() {
                 let at = out.galley.from_ccursor(CCursor::new(a));
                 let target = out
@@ -300,7 +401,12 @@ pub(super) fn editor(
                     .cursor
                     .set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
                 out.state.store(ui.ctx(), out.response.id);
-                out.response.request_focus();
+                if !ui.ctx().data(|d| {
+                    d.get_temp::<bool>(egui::Id::new("sf.chat.typing"))
+                        .unwrap_or(false)
+                }) {
+                    out.response.request_focus();
+                }
                 ui.scroll_to_rect(target, Some(egui::Align::Center));
             }
             if let Some(range) = out.cursor_range {
@@ -317,7 +423,7 @@ pub(super) fn editor(
     hint(
         ui,
         format!(
-            "UTF-8    {} 字节{cursor}    ·    点击模块名或诊断行号定位",
+            "Verilog · 草稿    ·    UTF-8    {} 字节{cursor}    ·    点击模块名或诊断行号定位",
             draft.rtl.len()
         ),
     );
@@ -327,6 +433,35 @@ pub(super) fn editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rtl_outline_keeps_short_links_and_bounds_large_indexes_in_both_themes() {
+        for dark in [false, true] {
+            let ctx = egui::Context::default();
+            theme::Appearance::load(None, Some(dark)).configure(&ctx);
+            for (n, menu) in [(1, false), (4, false), (5, true), (32, true)] {
+                let mut form = Controls {
+                    rtl_index: (0..n).map(|i| (format!("unit_{i}"), i, i + 1)).collect(),
+                    ..Default::default()
+                };
+                let out = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(350.);
+                        let strip = ui.horizontal_wrapped(|ui| module_links(ui, &mut form));
+                        assert!(strip.response.rect.height() < 40.);
+                    });
+                });
+                let shows = |s: &str| {
+                    out.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == s)
+                    })
+                };
+                assert_eq!(shows("跳转模块…"), menu);
+                assert_eq!(shows("unit_0"), !menu);
+                assert!(form.outline.is_none());
+            }
+        }
+    }
 
     #[test]
     fn rtl_highlight_preserves_unicode_draft_and_module_locations_in_both_themes() {

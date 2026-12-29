@@ -5,24 +5,24 @@ use super::{
 };
 use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, vec2};
 
-pub(super) fn mark(p: &Painter, center: Pos2) {
-    for (dy, color) in [
-        (6., [25, 112, 119]),
-        (0., [39, 164, 154]),
-        (-6., [76, 232, 198]),
-    ] {
+pub(crate) fn mark(p: &Painter, center: Pos2, ink: Color32, top: Color32) {
+    for (dy, opacity) in [(6., 0.44), (0., 0.72), (-6., 1.)] {
         p.add(Shape::convex_polygon(
-            [(0., -7.), (16., 0.), (0., 7.), (-16., 0.)]
-                .map(|(x, y)| center + vec2(x, y + dy))
+            [(0., -5.5), (12., 0.), (0., 5.5), (-12., 0.)]
+                .map(|(x, y)| center + vec2(x, y + dy * 0.76))
                 .to_vec(),
-            Color32::from_rgb(color[0], color[1], color[2]),
+            if dy < 0. {
+                top
+            } else {
+                ink.gamma_multiply(opacity)
+            },
             Stroke::NONE,
         ));
     }
 }
 pub(super) fn draw(p: &Painter, center: Pos2, tool: Tool, col: Color32) {
-    let point = |x: i16, y: i16| center + vec2(x as f32 - 12., y as f32 - 12.);
-    let pen = Stroke::new(1.65_f32, col);
+    let point = |x: i16, y: i16| center + vec2(x as f32 - 12., y as f32 - 12.) * 0.76;
+    let pen = Stroke::new(1.45_f32, col);
     let line = |points: &[(i16, i16)]| {
         p.add(Shape::line(
             points.iter().map(|&(x, y)| point(x, y)).collect(),
@@ -31,7 +31,7 @@ pub(super) fn draw(p: &Painter, center: Pos2, tool: Tool, col: Color32) {
     };
     let box_at = |x, y, w, h| line(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]);
     let node = |x, y| {
-        p.circle_filled(point(x, y), 2.25, col);
+        p.circle_filled(point(x, y), 1.8, col);
     };
     match tool {
         Module(Rtl) => {
@@ -84,7 +84,7 @@ pub(super) fn draw(p: &Painter, center: Pos2, tool: Tool, col: Color32) {
             }
         }
         Module(Timing) => {
-            p.circle_stroke(center, 10., pen);
+            p.circle_stroke(center, 7.6, pen);
             line(&[(12, 5), (12, 12), (17, 15)]);
         }
         Verify => {
@@ -123,6 +123,48 @@ pub(super) fn draw(p: &Painter, center: Pos2, tool: Tool, col: Color32) {
             line(&[(8, 7), (16, 7)]);
             line(&[(8, 13), (11, 16), (16, 11)]);
         }
-        _ => {}
+        Db => {
+            line(&[(3, 6), (3, 19), (7, 22), (17, 22), (21, 19), (21, 6)]);
+            line(&[(3, 6), (7, 3), (17, 3), (21, 6), (17, 9), (7, 9), (3, 6)]);
+            line(&[(3, 12), (7, 15), (17, 15), (21, 12)]);
+        }
+        Closure => {
+            line(&[
+                (3, 11),
+                (6, 5),
+                (12, 3),
+                (18, 5),
+                (21, 10),
+                (21, 14),
+                (18, 19),
+                (12, 21),
+                (6, 19),
+            ]);
+            line(&[(3, 5), (3, 11), (9, 11)]);
+            line(&[(9, 13), (12, 16), (17, 10)]);
+        }
+        Flow | RtlFlow => line(&[(6, 3), (21, 12), (6, 21), (6, 3)]),
+        Assistant => line(&[
+            (12, 1),
+            (15, 9),
+            (23, 12),
+            (15, 15),
+            (12, 23),
+            (9, 15),
+            (1, 12),
+            (9, 9),
+            (12, 1),
+        ]),
+        Row => {
+            box_at(2, 5, 20, 14);
+            line(&[(8, 5), (8, 19)]);
+            line(&[(16, 5), (16, 19)]);
+        }
+        Netlist => {
+            box_at(2, 3, 7, 5);
+            box_at(15, 16, 7, 5);
+            line(&[(6, 8), (6, 12), (18, 12), (18, 16)]);
+        }
+        Module(Verification) => box_at(4, 2, 16, 20),
     }
 }

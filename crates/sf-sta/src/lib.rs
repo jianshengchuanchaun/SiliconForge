@@ -1,10 +1,11 @@
 //! NLDM timing estimation with optional per-sink route delays.
 mod graph;
+pub mod mcmm;
 mod model;
 mod multi;
 mod rc;
 mod sdc;
-pub use multi::{analyze_after_fill, analyze_corners, analyze_spef};
+pub use multi::{analyze_after_fill, analyze_corners, analyze_for_hold_eco, analyze_spef};
 /// Extra capacitance in fF keyed by (signal, purpose, layer, rectangle in DBU).
 pub type WireCaps = std::collections::BTreeMap<(String, String, [i32; 2], [i32; 4]), f64>;
 
@@ -78,7 +79,12 @@ impl Engine<'_> {
     fn delay(&self, id: &str) -> f64 {
         self.delays.get(id).copied().unwrap_or_default()
     }
-    fn propagate(&mut self, mode: usize) -> Result<Value> {
+    fn propagate(
+        &mut self,
+        mode: usize,
+        endpoints_for_eco: bool,
+        goals: Option<mcmm::Targets>,
+    ) -> Result<Value> {
         let setup = mode == SETUP;
         let mut points = Vec::<Point>::new();
         let mut timing = Map::<[usize; 2]>::new();
@@ -192,8 +198,10 @@ impl Engine<'_> {
         let mut worst: Option<Worst> = None;
         let mut tns = 0.;
         let mut violations = 0;
+        let mut below_target = 0u64;
         let mut endpoints = 0;
         let mut failures = vec![];
+        let mut detail = Vec::new();
         let mut evaluate = |id: String,
                             paths: [usize; 2],
                             required: [f64; 2],
@@ -222,6 +230,23 @@ impl Engine<'_> {
                 }
             }
             endpoints += 1;
+            if let Some(goal) = goals {
+                // Compare the same unrounded values that are published as WNS.
+                let ns = slack * 1e-3;
+                let missed = if setup {
+                    ns < goal.setup_ns
+                } else {
+                    ns * 1e3 < goal.hold_ps
+                };
+                below_target += u64::from(missed);
+            }
+            if endpoints_for_eco {
+                let source = &points[selected];
+                detail.push(
+                    json!({"id":id,"net":source.net,"driver":source.id,"startpoint":source.origin,
+                    "slack_ps":slack,"load_ff":self.graph.loads[&source.net].total_ff}),
+                );
+            }
             if slack < 0. {
                 failures.push(json!({"id":id,"startpoint":points[selected].origin,"slack_ns":slack*1e-3,"arrival_ns":(points[selected].arrival+wire)*1e-3,"capture_ns":capture*1e-3}));
                 tns += slack;
@@ -308,19 +333,24 @@ impl Engine<'_> {
         target["slew_ns"] = json!(broaden(end.slew, wire) * 1e-3);
         target["when"] = json!("");
         path.push(target);
-        Ok(
-            json!({"wns_ns":w.slack*1e-3,"tns_ns":tns*1e-3,"violations":violations,"endpoints":endpoints,
+        let mut report = json!({"wns_ns":w.slack*1e-3,"tns_ns":tns*1e-3,"violations":violations,"endpoints":endpoints,
             "endpoint":w.endpoint,"arrival_ns":(end.arrival+wire)*1e-3,"required_ns":w.required*1e-3,
             "startpoint":end.origin,"capture_ns":w.capture*1e-3,"violating_endpoints":failures,
-            "uncertainty_ns":self.sdc.uncertainty[mode]*1e-3,"critical_path":path}),
-        )
+            "uncertainty_ns":self.sdc.uncertainty[mode]*1e-3,"critical_path":path});
+        if endpoints_for_eco {
+            report["endpoint_slacks"] = Value::Array(detail);
+        }
+        if goals.is_some() {
+            report["below_target"] = below_target.into();
+        }
+        Ok(report)
     }
 }
 
 /// Estimates setup and hold from a normalized NLDM bundle and a restricted SDC
 /// file. No scripts, paths, Tcl expressions or shell commands are executed.
 pub fn analyze(synth: &Value, build: &Value, library: &[u8], sdc: &str) -> Result<Value> {
-    run(synth, build, library, sdc, None)
+    run(synth, build, library, sdc, None, false, None)
 }
 
 fn broaden(slew: f64, tau: f64) -> f64 {
@@ -339,6 +369,8 @@ fn run(
     library: &[u8],
     sdc: &str,
     rc: Option<Parasitics<'_>>,
+    endpoints_for_eco: bool,
+    goals: Option<mcmm::Targets>,
 ) -> Result<Value> {
     if library.len() > 32 * 1024 * 1024 || sdc.len() > 1024 * 1024 {
         return Err("Timing input exceeds budget".into());
@@ -379,8 +411,8 @@ fn run(
         sdc: &c,
         stats: Stats::default(),
     };
-    let setup = engine.propagate(SETUP)?;
-    let hold = engine.propagate(HOLD)?;
+    let setup = engine.propagate(SETUP, false, goals)?;
+    let hold = engine.propagate(HOLD, endpoints_for_eco, goals)?;
     let stats = engine.stats;
     let status = if stats.clamped + stats.caps.len() + stats.slews.len() > 0 {
         "INCONCLUSIVE"

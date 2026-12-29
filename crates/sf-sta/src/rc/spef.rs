@@ -149,6 +149,7 @@ impl<'a> Input<'a> {
         if !matches!(
             flow,
             "\"PIN_CAP NONE\""
+                | "\"PIN_CAP NONE NAME_SCOPE LOCAL\""
                 | "\"PIN_CAP NONE\" \"NAME_SCOPE LOCAL\""
                 | "\"NAME_SCOPE LOCAL\" \"PIN_CAP NONE\""
         ) {

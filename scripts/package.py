@@ -57,7 +57,7 @@ def main():
         folder.mkdir()
         for binary in ("siliconforge", "siliconforge-viewer", "rtl2gds-backend", "rtl2gds"):
             shutil.copy2(ROOT / "target" / "release" / (binary + exe), folder)
-        for f in ["README.md", "README.zh-CN.md", "LICENSE", "Cargo.lock", "commands.json", "VALIDATION.md", "ARCHITECTURE.md", "ROADMAP.md"]:
+        for f in ["README.md", "README.zh-CN.md", "LICENSE", "Cargo.lock", "commands.json", "VALIDATION.md", "ARCHITECTURE.md", "ROADMAP.md", "DESIGN.md"]:
             shutil.copy2(ROOT / f, folder)
         # Allowlist public files. A developer's profiles and layouts stay private.
         (folder / "examples/roundtrip").mkdir(parents=True)
@@ -67,7 +67,7 @@ def main():
         for name in ("klayout-report.json", "ai.single.json", "ai.example.json", "ai.openai.json", "ai.cloud.json"):
             shutil.copy2(ROOT / "examples" / name, folder / "examples")
         (folder / "docs").mkdir()
-        for name in ("viewer.png", "assistant.png", "studio.md", "logic.md", "closure.md", "backannotation.md", "extractor.md", "power.md", "analyses.md", "signoff.md", "implementation.md", "rows.md", "counter.md", "database.md", "rtl.md"):
+        for name in ("viewer.png", "assistant.png", "studio.md", "logic.md", "verification.md", "closure.md", "backannotation.md", "extractor.md", "power.md", "analyses.md", "signoff.md", "implementation.md", "rows.md", "counter.md", "database.md", "rtl.md"):
             shutil.copy2(ROOT / "docs" / name, folder / "docs")
         (folder / "scripts").mkdir()
         shutil.copy2(ROOT / "docs" / "digital.md", folder / "docs")
@@ -76,6 +76,15 @@ def main():
         shutil.copy2(ROOT / "scripts" / "verify_klayout.py", folder / "scripts")
         shutil.copy2(ROOT / "scripts" / "verify_ai.py", folder / "scripts")
         (folder / "scripts/sf_signoff").mkdir()
+        # Agent Center uses only the public bridge and offline test fixtures.
+        # Local executables, model weights and operator profiles stay outside the archive.
+        for relative in ("docs/agent-center.md", "scripts/sf_signoff/codex_bridge.py",
+                         "scripts/test_sf_codex_bridge.py", "scripts/sf_signoff/codex_turn.py",
+                         "scripts/test_sf_codex_turn.py", "scripts/verify_agents.py"):
+            source = ROOT / relative
+            if source.resolve(strict=True) != source or not source.is_file():
+                raise ValueError("Expected a regular public Agent Center file")
+            shutil.copy2(source, folder / relative)
         # Do not recurse into an author's working copy or follow linked inputs.
         for group, entries in {
             "examples/rv32i": ("README.md", "rv32i.v", "rvmini-state-map.json", "state-map.json"),
@@ -91,9 +100,9 @@ def main():
                 if source.resolve(strict=True) != source or not source.is_file():
                     raise ValueError("Expected a regular public sample")
                 shutil.copy2(source, folder/group/name)
-        for name in ("__init__", "memory", "bridge", "bind", "chip", "closure", "feedback", "formal", "stage_netlist", "stage_route", "stage_formal", "sim_logic", "simulate", "hold_eco", "power_eco", "access_eco", "pex", "parasitics", "xact", "quality", "monitor", "row_flow", "counter", "handoff", "gf_block", "sample", "compare", "executor", "flow", "profile", "reports", "transport"):
+        for name in ("__init__", "memory", "bridge", "bind", "chip", "closure", "feedback", "formal", "stage_netlist", "stage_route", "stage_formal", "sim_logic", "simulate", "sim_four", "testbench", "sdf", "sdf_codec", "sdf_model", "sdf_events", "localize", "logic_repair", "hold_eco", "hold_loop", "portfolio", "pex_matrix", "power_eco", "access_eco", "pex", "parasitics", "xact", "quality", "monitor", "row_flow", "counter", "handoff", "gf_block", "sample", "compare", "executor", "flow", "profile", "reports", "transport"):
             shutil.copy2(ROOT / "scripts/sf_signoff" / (name + ".py"), folder / "scripts/sf_signoff")
-        for name in ("test_sf_stage_formal.py", "verify_logic.py", "test_sf_simulate.py", "test_sf_memory.py", "test_sf_analysis.py", "test_sf_access_eco.py", "test_sf_power_eco.py", "test_sf_hold_eco.py", "test_sf_parasitics.py", "test_sf_monitor.py", "test_sf_feedback.py", "test_sf_counter.py", "test_sf_gf_block.py", "verify_counter.py", "verify_db.py", "verify_rtl.py", "test_sf_reports.py", "test_sf_flow.py", "test_sf_chip.py", "test_sf_block.py", "test_sf_compare.py", "test_sf_bind.py", "test_sf_closure.py", "test_sf_row.py", "test_sf_erc.py", "verify_row.py", "test_sf_sample.py", "verify_signoff.py", "verify_backend.py", "verify_physical.py"):
+        for name in ("test_sf_four.py", "test_sf_sdf.py", "test_sf_localize.py", "test_sf_stage_formal.py", "verify_logic.py", "verify_suite.py", "test_sf_simulate.py", "test_sf_memory.py", "test_sf_analysis.py", "test_sf_access_eco.py", "test_sf_power_eco.py", "test_sf_hold_eco.py", "test_sf_hold_loop.py", "test_sf_portfolio.py", "test_sf_pex_matrix.py", "test_sf_parasitics.py", "test_sf_monitor.py", "test_sf_feedback.py", "test_sf_counter.py", "test_sf_gf_block.py", "verify_counter.py", "verify_db.py", "verify_rtl.py", "test_sf_reports.py", "test_sf_flow.py", "test_sf_chip.py", "test_sf_block.py", "test_sf_compare.py", "test_sf_bind.py", "test_sf_closure.py", "test_sf_row.py", "test_sf_erc.py", "verify_row.py", "test_sf_sample.py", "verify_signoff.py", "verify_backend.py", "verify_physical.py"):
             shutil.copy2(ROOT / "scripts" / name, folder / "scripts")
         (folder/"examples"/"physical").mkdir()
         for filename in ("tiny.lef", "tiny.v", "tiny-cells.gds", "row.json", "row-cells.gds", "route.json", "stream.json", "project.json"):

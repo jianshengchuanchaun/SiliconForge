@@ -1,6 +1,14 @@
 # SiliconForge Studio
 
+**v0.25.0** · [Multi-strategy ECO and layout comparison](docs/agent-center.md#v0250) · Rank three isolated implementations using worst-case timing, physical checks and area. Review changes directly on the layout. [External RC workflow](docs/extractor.md)
+
+[Studio workspace](docs/studio.md) · [Design system](DESIGN.md) · Ctrl+K searches tools and projects. Ctrl+B toggles the sidebar.
+
 **English** · [简体中文](README.zh-CN.md) &nbsp; | &nbsp; [Download](https://github.com/jianshengchuanchaun/SiliconForge/releases/latest) · [Builds](https://github.com/jianshengchuanchaun/SiliconForge/actions/workflows/desktop.yml) · [CLI reference](commands.json) · [Validation](VALIDATION.md) · [MIT](LICENSE)
+
+**Studio v0.23** adds an [Agent Center](docs/agent-center.md). Connect a local Codex CLI, a managed Qwen model or a Chat Completions API. Preview a Chinese or English task and follow the stage decisions, database revisions and checks. The managed Codex + Qwen path runs inference locally. Remote review requires a separate grant for the displayed plan summary.
+
+**Studio v0.22** brings RTL, gate and SDF simulations, two formal proofs, STA and physical reports into the verification manager. Generate a self-checking testbench for the bundled reference designs, follow failures to the RTL and layout, then reproduce and recheck supported repairs in a separate database. [Run the verification workflow](docs/verification.md).
 
 **Studio v0.21** adds live Verilog diagnostics, syntax highlighting and a waveform viewer. Simulate an unsaved draft, compare gates and RTL on the same vectors, then prove the synthesized and routed designs separately. [Try the six-cycle counter or the RV32I reference trace](docs/logic.md). The Rust editor runs offline. Simulation and proofs require Python, Yosys and the solver packages described in the guide.
 

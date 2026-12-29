@@ -5,6 +5,14 @@ use sf_db::{Database, Result, objects, read, read_json, safe_path, valid_name, w
 use std::{fs, path::Path};
 
 mod closure;
+pub mod control;
+pub mod dialog;
+pub mod hold_eco;
+pub mod intent;
+pub mod layout_diff;
+pub mod mcmm;
+pub mod trace;
+pub mod verification;
 pub use closure::tune_timing;
 mod evidence;
 mod explore;
@@ -14,9 +22,9 @@ pub use explore::explore;
 pub use feedback::{tune, tune_hold};
 mod backannotation;
 mod postfill;
-pub use backannotation::backannotate;
+pub use backannotation::{backannotate, backannotate_mcmm};
 mod timing;
-pub use evidence::verify;
+pub use evidence::{read_checked_snapshot, verify};
 pub use postfill::{postfill, tune_postfill};
 
 const ASSET: &str = "inputs/project.json";

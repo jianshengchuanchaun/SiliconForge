@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+getrandom = "0.3"
 sf-core.workspace = true
 sf-gds.workspace = true
 serde_json.workspace = true

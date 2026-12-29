@@ -49,6 +49,9 @@ jobs:
         run: |
           python -m pip install yowasp-yosys==0.72.0.0.post1310 z3-solver==5.5.0.0
           python -B scripts/verify_logic.py
+          python -B scripts/verify_suite.py
+      - name: Check offline agent plans, local implementation and repair on public examples
+        run: python -B scripts/verify_agents.py --exe target/debug/siliconforge${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Exercise model routing, discussion, access controls and MCP offline
         run: python scripts/verify_ai.py
       - name: Exercise isolated process profiles, reports and repair controls offline

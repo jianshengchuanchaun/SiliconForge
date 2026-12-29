@@ -19,7 +19,7 @@ siliconforge db access-eco DB access-policy.json access-next
 
 - **形式等价**需要 Python 3.11+，Yosys 或 yowasp-yosys、z3-solver，建议安装支持 CaDiCaL 1.9.5 的 python-sat。发行目录下 `tools/formal` 可用作隔离安装位置。使用匹配当前 Python 平台的软件包，例如 `python -m pip install --target tools/formal yowasp-yosys z3-solver python-sat`。预先检查第三方包和可信工具路径。外部流程独立展开 r0 首层文件和 r4 映射网表，依据库中声明的 INV、AND2、XOR2 和正沿 DFF 建模。令原始输入和状态可取任意二值，比较全部输出和下一状态。任一位不同即可构成反例。只有 UNSAT 才记作等价。状态映射由工程师指定，需检查位序和时钟极性。未覆盖 X/Z、模拟行为、器件延时或 ISA 全空间正确性。旧核用 `examples/rv32i/rvmini-state-map.json`。[独立 ISA 回放](../examples/rv32i/README.md)另行验证。
 - **IR 和 EM** 使用两张直流电阻网络和逐实例电流。先复核供电点、片阻、过孔电阻、开关活动率、温度及电流限额。门限取自绑定的情景。更换供电位置会显著改变结论。[模型与合成例](power.md)
-- **外部寄生**从指定文件重新清点互连 R、接地 C 和耦合 C。网络电阻之和只用于核对元件，不能代替端到端等效电阻。耦合电容总量只计一次。无有效 RC、原件变化、错版网表、顶层不符或日志缺失均不接受。导入回执需来自可信操作环境，摘要只验证内容一致性。当前输出 `net-rc.json` 与 `manifest.json` 保留 `sta_backannotated=false`。布线及填充后的多工况时序仍使用[内部几何 RC 模型](closure.md)。在建立逐引脚映射、耦合策略和寄生去重基准前，不能将两者混用。
+- **外部寄生**从指定文件重新清点互连 R、接地 C 和耦合 C。网络电阻之和只用于核对元件，不能代替端到端等效电阻。有效镜像耦合电容总量只计一次。导入回执需来自可信操作环境，摘要只验证内容一致性。清点阶段的 `manifest.json` 保留 `sta_backannotated=false`。如需时序回标，可将满足覆盖和拓扑要求的提取后 SPEF 交给[外部 RC 矩阵](extractor.md)。[内部几何 RC 模型](closure.md)的结果应独立保存。
 
 ## 外部提取操作员
 
@@ -45,6 +45,8 @@ lvs   -lvs -hier -turbo 2 -hcell cells.txt -spice svdb/design.sp
 xact  -xact -xcell cells.txt -rcc -corner all
 ```
 
+SPEF 的 `SOURCENAMES` 需要以版图顶层名命名的 SVDB 参考网表。适配器在 SPEF 模式下将上述 `svdb/design.sp` 改为 `svdb/<top>.sp`，并复查它在提取前后的摘要。导入旧回执仍核对已记录的调用参数与对应日志。SPEF 模式必须提供明确的 xACT 错误数，即使工具退出码为零也要确认错误数为零。
+
 若工艺要求恢复空子电路声明，计划同目录提供 `library.cdl`，并填写 `extraction_reference_sha256` 和 `reference_change`。模板必须指向这份提取参考。原始 r6 `source.cdl` 及其摘要保持不变。提取参考只允许在原文件之外层新增一个未重名的 `.SUBCKT` 声明、一行可选的 `*.PININFO` 与 `.ENDS`，引脚顺序须一致。其余字节必须与原件完全相同。出现器件、额外指令、修改原有连线或嵌套声明均拒收。提取 LVS 必须单独通过。
 
 独立导入时，把 `receipt.json`、`lvs.log`、`xact.log`、`lvs.report` 和网表置于同一目录。两个阶段各提供整数 `exit_code=0` 和 `log_sha256`，顶层提供 `lvs_report_sha256`、`log="xact.log"` 和对应摘要。门级回执还需 `extraction_level="gate"`、`hcell_file="cells.txt"`、`hcell_sha256`、整数 `hcell_count` 及映射原件。使用独立提取参考时一并提交 `library.cdl`、其摘要与差异说明。结果清单保留提取方式、映射信息及参考差异，原件留在回执目录。门级互连统计不覆盖单元内部晶体管级 RC。时序回标状态仍为 `sta_backannotated=false`。
@@ -67,7 +69,9 @@ xact  -xact -xcell cells.txt -rcc -corner all
 
 ### 电阻符号与警告
 
-DSPF 默认要求非负元件数值。实际 xACT 输出可能包含带负号的电阻。操作员显式提供 `audit_signed_resistors=true` 时，仅对 Calibre xACT 的 DSPF 清点这种记录。清单保留原始符号、所在网络、首行和数量，状态为 `REVIEW`。不得把负值取绝对值、截为零或直接交给时序、电源求解器。日志末尾的 xACT 错误计数非零时拒绝导入，出现警告时复核实际工艺覆盖。
+DSPF 与 SPEF 默认要求非负元件数值。操作员在 xACT 计划或单独的本地审计回执中显式提供 `audit_signed_resistors=true`，可清点 Calibre xACT 的负电阻。清单保留原始符号、所在网络、首行和数量。SPEF 还在 `net-rc.json` 记录各网的负电阻两端电阻支路数、同节点并联支路数、直接端口数以及至多 16 个原件行号样本。不得把负值取绝对值、截为零或直接交给时序、电源求解器。
+
+当耦合电容在两张网中的镜像记录数值或重数不一致，默认拒绝导入。xACT 的 SPEF 审计回执可以另加 `audit_mirrored_coupling=true`。此时 `mirrored_conflicts` 按端点对计数，`raw_capacitor_records` 统计原始电容行数，清单中的去重元件数和总电容均为 `null`。端点归属不明、输入截断和负电容仍拒绝导入。检测到负电阻或镜像冲突的清单只给出 `REVIEW`，不得进入 MCMM。应保存原始回执与日志，结合提取模型检查原因。
 
 ## 交给 Agent
 

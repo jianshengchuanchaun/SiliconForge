@@ -47,6 +47,12 @@ pub(super) fn feedback(args: &[OsString]) -> Result<Value, Failure> {
     let valid = match op.to_str() {
         Some("inspect") => matches!(rest, [_, _]) || matches!(rest,[_,_,f,_] if f=="--plan"),
         Some("compare") => matches!(rest, [_, _, _]) || matches!(rest,[_,_,_,f,_] if f=="--plan"),
+        Some("hold-review") => matches!(rest, [_, _]),
+        Some("hold" | "eco") => {
+            matches!(rest,[_,_,_,_,pin,f,opts @ ..] if f=="--authorize-verify"
+                && (opts.is_empty() || matches!(opts, [j,n] if j=="--jobs" && matches!(n.to_str(),Some("1"|"2"|"3"))))
+                && pin.to_str().is_some_and(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())))
+        }
         Some("repair" | "auto") => {
             matches!(rest,[_,_,_,_,pin,f] if f=="--authorize-verify" && pin.to_str().is_some_and(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())))
         }
@@ -56,7 +62,12 @@ pub(super) fn feedback(args: &[OsString]) -> Result<Value, Failure> {
         return Err(usage());
     }
     let exe = env::current_exe().map_err(io_error)?;
-    let script = "scripts/sf_signoff/feedback.py";
+    let hold = matches!(op.to_str(), Some("hold" | "hold-review" | "eco"));
+    let script = if hold {
+        "scripts/sf_signoff/hold_loop.py"
+    } else {
+        "scripts/sf_signoff/feedback.py"
+    };
     let mut path = exe.parent().ok_or_else(usage)?.join(script);
     if cfg!(debug_assertions) && !path.is_file() {
         path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -99,7 +110,12 @@ pub(super) fn feedback(args: &[OsString]) -> Result<Value, Failure> {
     }
     let value: Value =
         serde_json::from_slice(&r.stdout).map_err(|_| ("Feedback", "Invalid response".into()))?;
-    if value["schema"] != "siliconforge.verification-feedback.v1"
+    let schema = if hold {
+        "siliconforge.hold-loop.v1"
+    } else {
+        "siliconforge.verification-feedback.v1"
+    };
+    if value["schema"] != schema
         || value["release_allowed"] != false
         || value["human_approval"] != "PENDING"
         || value["waivers_applied"] != 0

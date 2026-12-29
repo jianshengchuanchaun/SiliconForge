@@ -64,6 +64,86 @@ fn check_result(r: &Value, top: &Value) -> Result<Value> {
     Ok(v)
 }
 
+const REQUIRED_REPORTS: [&str; 7] = [
+    "drc.summary",
+    "drc.log",
+    "drc.results",
+    "lvs.report",
+    "lvs.log",
+    "ERC_results.rep",
+    "ERC_results.asc",
+];
+
+fn report_files(checked: &Value) -> Result<&serde_json::Map<String, Value>> {
+    checked["report_sha256"]
+        .as_object()
+        .filter(|reports| {
+            reports.len() <= 64
+                && REQUIRED_REPORTS
+                    .iter()
+                    .all(|name| reports.contains_key(*name))
+                && reports.keys().all(|name| valid_name(name))
+        })
+        .ok_or_else(|| "Invalid or missing physical reports".into())
+}
+
+/// Recheck an archived verify revision against its original checker outputs.
+/// The caller binds this revision to the active project and predecessor.
+pub fn read_checked_snapshot(dir: &Path, revision: &Value, top: &Value) -> Result<Value> {
+    let files = &revision["files"];
+    let data = &revision["data"];
+    let asset = |name: &str, pin: &Value, mb: u64| {
+        if !pin.is_string() || files[name] != *pin {
+            return Err(format!("Unbound verification asset: {name}"));
+        }
+        let bytes = read(&safe_path(dir, name)?, mb << 20)?;
+        if digest(&bytes) != *pin {
+            return Err(format!("Changed verification asset: {name}"));
+        }
+        Ok(bytes)
+    };
+    let raw = asset("result.json", &files["result.json"], 1)?;
+    let report: Value = serde_json::from_slice(&raw).map_err(|_| "Malformed evidence")?;
+    let checked = &report["checked"];
+    let mut summary = check_result(&report, top)?;
+    summary["drc_rules"] = checked["drc"]["rules"].clone();
+    if top.as_str().is_none_or(|name| name.trim().is_empty())
+        || report["run_id"]
+            .as_str()
+            .is_none_or(|name| name.trim().is_empty())
+        || report["kit"]["reference_sha256"] != checked["layout_sha256"]
+        || data["checked_sha256"] != checked["layout_sha256"]
+        || data["summary"]["top"] != *top
+        || data["verification"] != summary
+    {
+        return Err("Verification summary disagrees with the checker".into());
+    }
+    let reports = report_files(checked)?;
+    asset("input.gds", &checked["layout_sha256"], 512)?;
+    asset("source.cdl", &summary["source_sha256"], 32)?;
+    for (name, pin) in reports {
+        asset(&format!("checked/{name}"), pin, 128)?;
+    }
+    if data["layout_sha256"] != data["checked_sha256"] {
+        let fill: Value =
+            serde_json::from_slice(&asset("fill-report.json", &files["fill-report.json"], 1)?)
+                .map_err(|_| "Malformed fill report")?;
+        if !fill_matches(&fill, &data["layout_sha256"], &data["checked_sha256"]) {
+            return Err("Unbound filled layout".into());
+        }
+    }
+    Ok(summary)
+}
+
+fn fill_matches(diff: &Value, before: &Value, after: &Value) -> bool {
+    diff["before"] == *before
+        && diff["after"] == *after
+        && diff["release_allowed"] == false
+        && diff["changes"]
+            .as_object()
+            .is_some_and(|o| !o.is_empty() && o.values().all(|a| a[0] == 0))
+}
+
 pub fn verify(
     db: &Database,
     expected: &str,
@@ -92,42 +172,17 @@ pub fn verify(
         if *layout != prev["layout_sha256"] {
             let f = read(&safe_path(trial, "fill/fill-report.json")?, 1 << 20)?;
             let diff: Value = serde_json::from_slice(&f).map_err(|_| "Invalid fill report")?;
-            if diff["before"] != prev["layout_sha256"]
-                || diff["after"] != *layout
-                || diff["release_allowed"] != false
-                || diff["changes"]
-                    .as_object()
-                    .is_none_or(|o| o.is_empty() || o.values().any(|a| a[0] != 0))
+            if !fill_matches(&diff, &prev["layout_sha256"], layout)
                 || digest(&read(&safe_path(trial, "fill/out.merged.gds")?, 512 << 20)?) != *layout
             {
                 return Err("Unchecked layout substitution or material loss".into());
             }
             write(&stage.join("fill-report.json"), &f)?;
         }
-        let reports = checked["report_sha256"]
-            .as_object()
-            .ok_or("Missing report hashes")?;
-        if reports.len() > 64
-            || ![
-                "drc.summary",
-                "drc.log",
-                "drc.results",
-                "lvs.report",
-                "lvs.log",
-                "ERC_results.rep",
-                "ERC_results.asc",
-            ]
-            .iter()
-            .all(|k| reports.contains_key(*k))
-        {
-            return Err("Missing physical reports".into());
-        }
+        let reports = report_files(checked)?;
         let dst = stage.join("checked");
         fs::create_dir(&dst).map_err(|e| e.to_string())?;
         for (name, pin) in reports {
-            if !valid_name(name) {
-                return Err("Invalid report name".into());
-            }
             let data = read(&safe_path(dir, &format!("checked/{name}"))?, 128 << 20)?;
             if digest(&data) != *pin {
                 return Err("Changed physical report".into());

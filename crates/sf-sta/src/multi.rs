@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 /// Accept either a single NLDM file or a bundle of independently characterized corners.
 pub fn analyze_corners(synth: &Value, build: &Value, library: &[u8], sdc: &str) -> Result<Value> {
-    bundle(synth, build, library, sdc, None)
+    bundle(synth, build, library, sdc, None, false, None)
 }
 
 /// Rebuild each distributed RC tree with measured fill neighbors on its wires.
@@ -14,25 +14,41 @@ pub fn analyze_after_fill(
     sdc: &str,
     fill: WireCaps,
 ) -> Result<Value> {
-    if fill.is_empty() || fill.values().any(|c| !c.is_finite() || *c < 0.0) {
-        return Err("Missing or invalid fill capacitance".into());
-    }
-    bundle(synth, build, library, sdc, Some(fill))
+    bundle(synth, build, library, sdc, Some(fill), false, None)
 }
 
-fn bundle(
+/// Retain all hold slacks, including positive near-critical endpoints. This
+/// mode leaves the clock uncertainty, SDC and NLDM interpolation unchanged.
+pub fn analyze_for_hold_eco(
     synth: &Value,
     build: &Value,
     library: &[u8],
     sdc: &str,
     fill: Option<WireCaps>,
 ) -> Result<Value> {
+    bundle(synth, build, library, sdc, fill, true, None)
+}
+pub(super) fn bundle(
+    synth: &Value,
+    build: &Value,
+    library: &[u8],
+    sdc: &str,
+    fill: Option<WireCaps>,
+    endpoints_for_eco: bool,
+    goals: Option<mcmm::Targets>,
+) -> Result<Value> {
+    if fill
+        .as_ref()
+        .is_some_and(|caps| caps.is_empty() || caps.values().any(|v| !v.is_finite() || *v < 0.0))
+    {
+        return Err("Missing or invalid fill capacitance".into());
+    }
     if library.len() > 32 * 1024 * 1024 {
         return Err("Oversized timing input".into());
     }
     let raw: Value = serde_json::from_slice(library).map_err(|e| e.to_string())?;
     if raw["schema"] != "siliconforge.sta-corners.v1" {
-        if fill.is_some() {
+        if fill.is_some() || endpoints_for_eco {
             return Err("Post-fill timing requires a corner bundle with RC".into());
         }
         return analyze(synth, build, library, sdc);
@@ -53,6 +69,8 @@ fn bundle(
             &serde_json::to_vec(c).map_err(|e| e.to_string())?,
             sdc,
             Some(Parasitics::Route(&config)),
+            endpoints_for_eco,
+            goals,
         )?;
         let text = r["spef"].take();
         if !spef.is_null() && spef != text {
@@ -79,6 +97,17 @@ pub fn analyze_spef(
     library: &[u8],
     sdc: &str,
     by_corner: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<Value> {
+    spef(synth, build, library, sdc, by_corner, None)
+}
+
+pub(super) fn spef(
+    synth: &Value,
+    build: &Value,
+    library: &[u8],
+    sdc: &str,
+    by_corner: &Map<Vec<u8>>,
+    goals: Option<mcmm::Targets>,
 ) -> Result<Value> {
     if library.len() > 32 << 20 || !(1..=16).contains(&by_corner.len()) {
         return Err("Expected a timing bundle and 1-16 SPEF corners".into());
@@ -110,6 +139,8 @@ pub fn analyze_spef(
             &serde_json::to_vec(c).map_err(|e| e.to_string())?,
             sdc,
             Some(Parasitics::Spef(bytes)),
+            false,
+            goals,
         )
         .map_err(|e| format!("{key}: {e}"))?;
         let rc = &report["parasitics"];

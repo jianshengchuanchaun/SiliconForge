@@ -93,6 +93,10 @@ struct Tech {
     /// Soft horizontal span targets for data nets on measured short paths.
     #[serde(default, deserialize_with = "congestion::read_targets")]
     hold_min_span_dbu: BTreeMap<String, i64>,
+    /// Signed horizontal trunk extension in DBU for internal data nets.
+    /// The allocator reserves every drawn interval, including the added stub.
+    #[serde(default, deserialize_with = "congestion::read_targets")]
+    hold_wire_dbu: BTreeMap<String, i64>,
     #[serde(default)]
     refine_placement: bool,
     /// Minimum height on each side of the rows in DBU, including tracks.
@@ -284,6 +288,11 @@ impl Tech {
             || t.clock_weight > 32
             || t.congestion_effort > 4
             || (congestion::enabled(t) && t.panel_rows.is_none())
+            || t.hold_wire_dbu.len() > 512
+            || (!t.hold_wire_dbu.is_empty() && (!t.global_route || t.panel_rows.is_none()))
+            || t.hold_wire_dbu
+                .values()
+                .any(|v| v.unsigned_abs() > 500_000_000 || *v == 0 || v % t.grid != 0)
             || t.hold_min_span_dbu.len() > 128
             || t.hold_min_span_dbu
                 .values()
@@ -398,6 +407,19 @@ impl Tech {
             return Err("Weighted net needs a declared on-chip driver".into());
         }
         Ok(())
+    }
+    // Bounds from validation keep all intermediate values below 3e9 DBU
+    // in signed 64-bit arithmetic. An extension may neither move a tap nor
+    // cross the core edge. Prefer the requested end and spill at the other.
+    fn padded(&self, net: &str, left: i64, right: i64) -> (i64, i64) {
+        let Some(&v) = self.hold_wire_dbu.get(net) else {
+            return (left, right);
+        };
+        let len = v.abs();
+        let dx = (if v < 0 { len } else { 0 })
+            .max(right + len - self.right())
+            .min(left - self.origin[0]);
+        (left - dx, right + len - dx)
     }
     fn y(&self, row: usize) -> i64 {
         self.origin[1] + row as i64 * self.height
@@ -742,6 +764,47 @@ impl Layout {
         Ok(())
     }
 
+    /// Re-derive each ECO span from the placed access columns and the
+    /// independently checked routing guide before emitting a GDS.
+    fn check_hold_wires(&self, t: &Tech) -> Result<()> {
+        if t.hold_wire_dbu.is_empty() {
+            return Ok(());
+        }
+        let plan = self
+            .global_route
+            .as_ref()
+            .ok_or("Missing hold route guide")?;
+        let mut spans = BTreeMap::new();
+        for pin in &self.pin_access {
+            if t.hold_wire_dbu.contains_key(&pin.net) {
+                let (l, r) = spans
+                    .entry(pin.net.as_str())
+                    .or_insert((pin.column, pin.column));
+                *l = (*l).min(pin.column);
+                *r = (*r).max(pin.column);
+            }
+        }
+        if spans.len() != t.hold_wire_dbu.len() {
+            return Err("Unbound hold route".into());
+        }
+        let half = t.wire[2] / 2;
+        for w in &self.wires {
+            if w.kind != "trunk" || !t.hold_wire_dbu.contains_key(&w.net) {
+                continue;
+            }
+            let (l, r) = spans.remove(w.net.as_str()).ok_or("Duplicate hold trunk")?;
+            let (x, z) = t.padded(&w.net, l - t.extension, r + t.extension);
+            let y = *plan.channels.get(&w.net).ok_or("Missing hold channel")?;
+            if w.layer != t.metals[3] || w.rect != [x, y - half, z, y + half] {
+                return Err("Hold trunk differs from the requested geometry".into());
+            }
+        }
+        if !spans.is_empty() {
+            return Err("Missing hold wire geometry".into());
+        }
+        Ok(())
+    }
+
     fn route(&mut self, t: &Tech, c: &Circuit) -> Result<(i64, i64)> {
         let mut nets = BTreeMap::<String, Vec<(i64, i64)>>::new();
         let pins = std::mem::take(&mut self.pin_access);
@@ -854,16 +917,12 @@ impl Layout {
             } else {
                 t.origin[0] + t.site
             };
+            let (start, end) = t.padded(net, start, (right + e).max(start + 2 * e));
             self.draw(
                 net,
                 "trunk",
                 t.metals[3],
-                [
-                    start,
-                    channel - b,
-                    (right + e).max(start + 2 * e),
-                    channel + b,
-                ],
+                [start, channel - b, end, channel + b],
             );
             if port {
                 let access = if t.center_ports && t.local_ports && points.len() > 1 {

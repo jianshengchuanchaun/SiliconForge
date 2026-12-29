@@ -467,6 +467,7 @@ pub(super) fn pressure(t: &Tech, c: &Circuit, pins: &[PinAccess]) -> Vec<usize> 
                 t.extension
             };
         let right = pins.iter().map(|p| p.column).max().unwrap() + t.extension;
+        let (left, right) = t.padded(name, left, right);
         *events[panel].entry(left).or_insert(0_i64) += 1;
         *events[panel].entry(right + gap).or_insert(0_i64) -= 1;
     }

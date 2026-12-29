@@ -1,5 +1,21 @@
 # sf-sta 静态时序估算
 
+## 多模式多工况分析
+
+```sh
+siliconforge db mcmm DB 100 1.8
+siliconforge db mcmm DB 100 1.8 ALTERNATE_SDC SHA256
+siliconforge db backannotate-mcmm DB PLAN OUT 100 1.8
+```
+
+`db mcmm` 从带有物理检查的 r6 重新提取填充附加电容，保留原功能 SDC，按所有温压工况重跑 STA。默认第二套约束在内存中将时钟周期收紧 50 ps，仅用于压力测试。它不代表真实扫描模式。可以显式传入一份不同的 SDC 和其文件 SHA-256，此时额外模式取自该文件，原 SDC 始终保留。要求至少两个具名时序库工况，两套 SDC 覆盖同一时钟、输入、输出和端点。两套约束在解析后完全相同会被拒绝。
+
+`functional` 与 `stress` 或 `alternate` 分别记录模式周期、约束摘要、时钟不确定度和最差值。`scenarios` 每行对应一个模式及一个时序库工况，报告原约束下的违例数和低于指定裕量的端点数。各行对同一设计反复测量，不能累加为独立端点总数。`limits` 列出各场景中最大的电容、转换时间超限和查表截断计数。`worst_hold` 和 `worst_setup` 各自保留最差工况、路径和 SPEF 摘要。比较使用未舍入值。合成库、未确认回标、超限或截断的分析不能获得达标结论。
+
+内置几何模型在各温压工况共用标称互连。外部寄生参数可用 `db backannotate-mcmm` 加载一组按时序库名称绑定的完整 SPEF。每套模式复用同一组寄生文件。RC 覆盖根据实际网络摘要计算，回放内部 SPEF 或重复网络不能当成独立外部 RC 角。实际物理检查、工艺确认与发布审批另行核对。当前分析未包含 OCV、串扰时序或脉宽检查。
+
+## 输入和模型
+
 从独立 SPEF 逐工况重新传播时钟和数据时，请使用 [SPEF 回标与复核](../../docs/backannotation.md) 中的 `analyze_spef` 接口。该接口核对完整的网表端子和 RC 树。几何估算仍使用下文原入口。
 
 `analyze_corners(synth, build, library_bytes, sdc)` 从综合结果和布线状态重新建图。推荐直接使用数据库流片阶段 `db/r4/state.json` 中的 `synth` 和 `build`。主模块名、逻辑摘要、有效实例名称、主单元和引脚须一致。支持单个上升沿时钟，组合模块使用虚拟时钟。多工况分析需要完整的 `pin_access`、`labels` 和 `wires`，仅有 GDS 或长度统计无法计算各端点的连线延时。

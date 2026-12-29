@@ -1,6 +1,6 @@
 use super::*;
 use crate::scene::{Scene, xy};
-use egui::{Align2, FontId, PointerButton, Rect, Stroke, pos2, vec2};
+use egui::{FontId, PointerButton, Rect, Stroke, pos2, vec2};
 
 fn snap(p: [f64; 2], step: i64) -> Point {
     let q = |v: f64| ((v / step as f64).round() * step as f64) as i64;
@@ -68,8 +68,7 @@ impl App {
         }
     }
 
-    fn grid_and_scale(&self, ui: &egui::Ui, painter: &egui::Painter, r: Rect) {
-        let muted = crate::theme::color(ui, MUTED);
+    fn paint_grid(&self, ui: &egui::Ui, painter: &egui::Painter, r: Rect) -> (f32, f64) {
         let dot = crate::theme::color(ui, Color32::from_rgb(51, 66, 86));
         let step = 10_f64.powf((80. / self.camera.zoom).log10().floor());
         let units = if step * self.camera.zoom < 16. {
@@ -101,25 +100,56 @@ impl App {
             }
         }
         let n = (100. / spacing).floor().max(1.);
-        let pos = r.right_bottom() - vec2(22. + n * spacing, 22.);
-        let line = Stroke::new(1.5_f32, muted);
-        painter.hline(pos.x..=pos.x + n * spacing, pos.y, line);
-        for x in [pos.x, pos.x + n * spacing] {
-            painter.vline(x, (pos.y - 4.)..=pos.y + 4., line);
-        }
-        let length = f64::from(n) * units * self.um();
+        (n * spacing, f64::from(n) * units * self.um())
+    }
+
+    // A dense layout can cover either corner. Composite the annotations above
+    // the geometry but below measurements and verification markers.
+    fn annotations(&self, ui: &egui::Ui, painter: &egui::Painter, r: Rect, scale: (f32, f64)) {
+        let p = crate::theme::palette(ui);
+        let font = FontId::monospace(12.);
+        let mut title = egui::text::LayoutJob::simple_singleline(
+            format!("{}   /   {}", self.editor.document().name(), self.cell.0),
+            font.clone(),
+            p.text,
+        );
+        title.wrap.max_width = (r.width() - 32.).max(1.);
+        title.wrap.max_rows = 1;
+        title.wrap.break_anywhere = true;
+        let g = painter.layout_job(title);
+        let pos = r.left_top() + vec2(16., 14.);
+        painter.rect_filled(
+            Rect::from_min_size(pos, g.size()).expand2(vec2(6., 3.)),
+            4,
+            p.bg,
+        );
+        painter.galley(pos, g, p.text);
+
+        let (span, length) = scale;
         let label = if length < 0.1 {
             format!("{:.2} nm", length * 1000.)
         } else {
             format!("{length:.2} µm")
         };
-        painter.text(
-            pos - vec2(0., 6.),
-            Align2::LEFT_BOTTOM,
-            label,
-            FontId::monospace(12.),
-            muted,
+        let g = painter.layout_no_wrap(label, font, p.text);
+        let width = span.max(g.size().x);
+        let pos = r.right_bottom() - vec2(22. + width / 2., 22.);
+        let start = pos - vec2(g.size().x / 2., 6. + g.size().y);
+        painter.rect_filled(
+            Rect::from_min_max(
+                pos2(pos.x - width / 2. - 6., start.y - 3.),
+                pos + vec2(width / 2. + 6., 8.),
+            ),
+            4,
+            p.bg,
         );
+        painter.galley(start, g, p.text);
+        let line = Stroke::new(1.5_f32, p.text);
+        let ends = [pos.x - span / 2., pos.x + span / 2.];
+        painter.hline(ends[0]..=ends[1], pos.y, line);
+        for x in ends {
+            painter.vline(x, (pos.y - 4.)..=pos.y + 4., line);
+        }
     }
 
     pub fn canvas(&mut self, ctx: &Context) {
@@ -177,8 +207,7 @@ impl App {
                     self.camera.pan(response.drag_delta());
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
-                self.grid_and_scale(ui, &painter, r);
-                let muted = crate::theme::color(ui, MUTED);
+                let scale = self.paint_grid(ui, &painter, r);
                 let accent = crate::theme::color(ui, ACCENT);
                 let light_layers;
                 let styles = if ui.visuals().dark_mode {
@@ -211,6 +240,7 @@ impl App {
                 if !self.large.draw(&mut scene, &self.cell, response.clicked()) {
                     scene.draw(&self.cell);
                 }
+                self.annotations(ui, &painter, r, scale);
                 self.count = scene.count;
                 self.limited = scene.limited;
                 let hit = scene.hit;
@@ -262,20 +292,12 @@ impl App {
                     );
                     painter.galley(pos - g.size() / 2., g, accent);
                 }
-                if let Some(probe) = &self.probe {
+                if let Some(probe) = &mut self.probe {
                     probe.paint(&painter, r, self.camera);
                 }
                 self.review
                     .locator
                     .paint(&painter, r, self.camera, self.um());
-                let title = format!("{}   /   {}", self.editor.document().name(), self.cell.0);
-                painter.text(
-                    r.left_top() + vec2(16., 14.),
-                    Align2::LEFT_TOP,
-                    title,
-                    FontId::monospace(12.),
-                    muted,
-                );
             });
     }
 }
@@ -283,6 +305,35 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn canvas_labels_are_backed_in_both_themes_without_changing_scale() {
+        let ctx = Context::default();
+        let mut app = App::demo();
+        app.fit = false;
+        app.camera.zoom = 2.;
+        for dark in [false, true] {
+            crate::theme::Appearance::load(None, Some(dark)).configure(&ctx);
+            let out = ctx.run(Default::default(), |ctx| app.canvas(ctx));
+            let mut count = 0;
+            for pair in out.shapes.windows(2) {
+                if let (egui::Shape::Rect(rect), egui::Shape::Text(text)) =
+                    (&pair[0].shape, &pair[1].shape)
+                    && rect.fill == crate::theme::tones(dark).bg
+                    && (text.galley.text().contains("   /   ")
+                        || text.galley.text().ends_with("µm")
+                        || text.galley.text().ends_with("nm"))
+                {
+                    assert!(
+                        rect.rect
+                            .contains_rect(Rect::from_min_size(text.pos, text.galley.size()))
+                    );
+                    count += 1;
+                }
+            }
+            assert_eq!(count, 2);
+            assert_eq!(app.camera.zoom, 2.);
+        }
+    }
     #[test]
     fn fit_tracks_viewport_until_manual_navigation() {
         let mut app = App::demo();

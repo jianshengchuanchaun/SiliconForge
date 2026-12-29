@@ -12,6 +12,7 @@ workspace = true
 sf-power.workspace = true
 sf-agent.workspace = true
 sf-db.workspace = true
+sf-sta.workspace = true
 sf-ai.workspace = true
 serde.workspace = true
 sf-core.workspace = true

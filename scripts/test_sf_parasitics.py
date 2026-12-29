@@ -85,6 +85,43 @@ class RcParser(unittest.TestCase):
             path.write_text(body, encoding='utf8')
             return parse_netlist(path, fmt)
 
+    def test_spef_signed_review_preserves_scale_and_topology(self):
+        body = SPEF.replace("2 *1:2 *3:A .15", "2 *1:2 *3:A .15\n3 *3:A *1:2 -.02")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"audit.spef"
+            path.write_text(body)
+            self.assertRaises(ValueError, parse_netlist, path, "SPEF")
+            data = parse_netlist(path, "SPEF", audit_signed=True)
+            self.assertEqual(data["resistance_ohm"], 190.)
+            self.assertEqual(data["negative_resistance_ohm"], -20.)
+            src = data["by_net"]["src"]
+            self.assertEqual(src["negative_endpoint_degrees"], {"2/3": 1})
+            self.assertEqual(src["negative_parallel_branches"], {"2": 1})
+            self.assertEqual(src["negative_terminal_count"], {"1": 1})
+            self.assertEqual(src["negative_samples"][0]["line"], src["first_negative_line"])
+            self.assertEqual(src["negative_samples"][0]["ohms"], -20.)
+            for bad in ("-+2", "-0", "-NaN"):
+                path.write_text(body.replace("-.02", bad))
+                self.assertRaises(ValueError, parse_netlist, path, "SPEF", audit_signed=True)
+            path.write_text(body.replace("1e-3", "-1e-3"))
+            self.assertRaises(ValueError, parse_netlist, path, "SPEF", audit_signed=True)
+
+    def test_spef_mirror_conflict_is_explicit_review_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"audit.spef"
+            path.write_text(SPEF.replace("*2:4 *1:2 .004", "*2:4 *1:2 .008"))
+            self.assertRaises(ValueError, parse_netlist, path, "SPEF", audit_signed=True)
+            data = parse_netlist(path, "SPEF", audit_mirrors=True)
+            self.assertEqual(data["mirrored_conflicts"], 1)
+            self.assertEqual(data["raw_capacitor_records"], 4)
+            self.assertIsNone(data["capacitance_ff"])
+            for net in data["by_net"].values():
+                self.assertEqual(net["mirrored_conflicts"], 1)
+                self.assertIsNone(net["coupling_ff"])
+                self.assertIsNone(net["capacitors"])
+            path.write_text(SPEF.replace("*2:4 *1:2 .004", "*2:4 *3:2 .008"))
+            self.assertRaises(ValueError, parse_netlist, path, "SPEF", audit_mirrors=True)
+
     def test_signed_dspf_is_explicit_review_only(self):
         body=DSPF.replace('*|DELIMITER :','*|DELIMITER :\n*|BUSBIT []').replace('leaf:A 150','leaf:A -15')
         with tempfile.TemporaryDirectory() as folder:

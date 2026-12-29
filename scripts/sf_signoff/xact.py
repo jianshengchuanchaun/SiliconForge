@@ -57,6 +57,12 @@ def run(db, plan, out, pin, authorized):
     cpus=data['cpus']
     pex.check(type(cpus) is int and 1<=cpus<=64 and data['format'] in ('DSPF','SPEF','SPICE'),
               'Unsupported compute budget or file format')
+    audit=data.get('audit_signed_resistors',False)
+    mirrors=data.get('audit_mirrored_coupling',False)
+    pex.check(type(audit) is bool and (not audit or data['format'] in ('DSPF','SPEF')),
+              'Use a boolean signed-resistor audit option for DSPF or SPEF only')
+    pex.check(type(mirrors) is bool and (not mirrors or data['format']=='SPEF'),
+              'Use a boolean mirrored-coupling audit option for SPEF only')
     pex.check(isinstance(data['corner'],str) and re.fullmatch(r'[A-Za-z0-9 ._+-]{1,100}',data['corner']),
               'Invalid extraction corner')
     net=data['netlist']
@@ -88,6 +94,10 @@ def run(db, plan, out, pin, authorized):
                  technology_sha256=hashlib.sha256(json.dumps(tech,sort_keys=True).encode()).hexdigest(),
                  device_layout_effects=data.get('device_layout_effects','UNCONFIRMED'),
                  plan_sha256=pin,calibre_sha256=data['calibre_sha256'],release_allowed=False,steps=[])
+    if audit:
+        receipt['audit_signed_resistors']=True
+    if mirrors:
+        receipt['audit_mirrored_coupling']=True
     if limits is not None:
         receipt['capacity_sha256']=pex.digest(out/'capacity.json')
     def verify_staged():
@@ -125,7 +135,8 @@ def run(db, plan, out, pin, authorized):
         pex.check(job.get('status','SUCCESS')=='SUCCESS',stage+' resources: '+job.get('status','unknown'))
         pex.check(type(rc) is int and rc==0,'Nonzero return code from '+stage)
         verify_staged()
-    lvs_args,xact_args=pex.xact_commands(meta['extraction_level'],cpus)
+    spef_top=binding['top'] if data['format']=='SPEF' else None
+    lvs_args,xact_args=pex.xact_commands(meta['extraction_level'],cpus,spef_top=spef_top)
     invoke('lvs',lvs_args)
     report=work/'lvs.report'
     pex.check(report.is_file() and not report.is_symlink(),'Missing extraction LVS report')
@@ -136,7 +147,15 @@ def run(db, plan, out, pin, authorized):
               and check['evidence']['layout_primary']==check['evidence']['source_primary']==binding['top'],
               'Extraction LVS did not match')
     pex.check(not (work/net).exists(),'Stale parasitic output')
+    if spef_top is not None:
+        spice=work/lvs_args[-1]
+        pex.check(spice.is_file() and not spice.is_symlink() and spice.stat().st_size>0
+                  and pex.is_within(spice.resolve(),work), 'Missing SPEF layout reference')
+        receipt['layout_spice_sha256']=pex.digest(spice)
     invoke('xact',xact_args)
+    if spef_top is not None:
+        pex.check(pex.digest(spice)==receipt['layout_spice_sha256'],'Layout reference changed')
+        pex.xact_summary(work/'xact.log', require_errors=True)
     pex.safe(work,'lvs.report',receipt['lvs_report_sha256'])
     pex.check(pex.verified(db)==binding,'Verified extraction inputs changed')
     receipt.update(exit_code=0,lvs='CORRECT',netlist=net,netlist_sha256=pex.digest(work/net),

@@ -65,7 +65,7 @@ def _render(synth, instances, cells):
     return '\n'.join([header, *wires, *lines, 'endmodule', '']).encode()
 
 
-def load_stage(db: Path, stage: str):
+def load_stage(db: Path, stage: str, context=None):
     """Read r1 or independently reconstruct r3. No dependency on r4 exports."""
     root = Path(db).resolve(strict=True)
     revision = {'syn': 1, 'route': 3}[stage]
@@ -123,6 +123,8 @@ def load_stage(db: Path, stage: str):
     binding = dict(stage_head=head, revision=revision, project_sha256=project_hash,
                    state_sha256=m['files']['state.json'], rtl_sha256=sha(rtl),
                    library_sha256=sha(library), model_sha256=sha(models), map_sha256=sha(mapping))
+    if context is not None:
+        context.update(binding=binding, cells=cells, rtl_file=project['rtl'], rtl=rtl, synth=synth)
     if stage == 'syn':
         mapped = synth['mapped_verilog'].encode()
         require(sha(mapped) == synth['mapped_sha256'] and
@@ -133,7 +135,10 @@ def load_stage(db: Path, stage: str):
         tech = project_input('tech')
         require(build['top'] == top and build['project_sha256'] == project_hash
                 and build['input_sha256'] == project['sha256'], 'Mismatched routed design')
-        instances, evidence = reconstruct(build, json.loads(tech), synth['ports'])
+        parsed_tech = json.loads(tech)
+        if context is not None:
+            context.update(build=build, tech=parsed_tech)
+        instances, evidence = reconstruct(build, parsed_tech, synth['ports'])
         mapped = _render(synth, instances, cells)
         binding.update(tech_sha256=sha(tech))
     binding.update(mapped_sha256=sha(mapped))

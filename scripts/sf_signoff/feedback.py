@@ -50,7 +50,7 @@ def project_scope(project):
     # The actual process, rule decks, RTL and cell inputs stay fixed.
     layout = ("rows", "row_sites", "panel_heights", "panel_rows", "register_panels", "timing_sweeps",
               "register_span_pct", "region_sweeps", "stretch_weight", "clock_weight", "net_weights",
-              "congestion_effort", "hold_min_span_dbu", "sink_weights", "escape_min_area_dbu2")
+              "congestion_effort", "hold_min_span_dbu", "hold_wire_dbu", "sink_weights", "escape_min_area_dbu2")
     for k in layout:
         tech.pop(k, None)
     t = data.get("timing", {})

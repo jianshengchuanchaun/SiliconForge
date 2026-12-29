@@ -98,6 +98,10 @@ class _Stats:
             if kind == "R":
                 entry["resistors"] += count
                 entry["resistance_ohm"] += total
+                if value < 0:
+                    entry["negative_resistors"] = entry.get("negative_resistors", 0) + count
+                    entry["negative_resistance_ohm"] = entry.get("negative_resistance_ohm", 0.) + total
+                    entry.setdefault("first_negative_line", line)
             else:
                 amount = total/2 if crossing and entry is not self.result else total
                 entry["capacitors"] += count
@@ -118,13 +122,15 @@ def _define(t, node, name, i):
     _check(t.setdefault(node, name) == name, f"conflicting node ownership at line {i}")
 
 
-def _spef(path):
+def _spef(path, audit_signed=False, audit_mirrors=False):
     stats = _Stats("SPEF")
     names, owners, units, cross = {}, {}, {}, {}
     sep, section, net = ":", None, None
     header = False
     ids = set()
     seen = set()
+    raw_caps = 0
+    degree, parallels, terminals, negative = Counter(), Counter(), set(), []
 
     def resolve(token):
         if not token.startswith("*"):
@@ -151,6 +157,10 @@ def _spef(path):
             row.update(raw_name=args[0], declared_ff=_value(args[1], "C", units["C"]))
             _define(owners, net, net, i)
             section, seen = None, set()
+            degree.clear()
+            parallels.clear()
+            terminals.clear()
+            negative.clear()
         elif net is None:
             _check(not stats.nets, f"unexpected data after *END at line {i}")
             if tag in ("*C_UNIT", "*R_UNIT"):
@@ -178,6 +188,16 @@ def _spef(path):
         elif tag == "*END":
             _check(not args, f"unexpected *END argument at line {i}")
             row["last_line"] = i
+            if negative:
+                for j, a, b, r in negative:
+                    d = sorted((degree[a], degree[b]))
+                    for key, label in (("negative_endpoint_degrees", f"{d[0]}/{d[1]}"),
+                                       ("negative_parallel_branches", str(parallels[a, b])),
+                                       ("negative_terminal_count", str(int(a in terminals)+int(b in terminals)))):
+                        row.setdefault(key, Counter())[label] += 1
+                    sample = row.setdefault("negative_samples", [])
+                    if len(sample) < 16:
+                        sample.append(dict(line=j, nodes=[a, b], ohms=r))
             net, section = None, None
         elif tag in ("*CAP", "*RES", "*CONN"):
             _check(not args and tag not in seen, f"invalid SPEF subsection at line {i}")
@@ -186,13 +206,31 @@ def _spef(path):
         elif section == "*CONN":
             _check(tag in ("*P", "*I", "*N") and len(args) >= 2, f"invalid connection at line {i}")
             _define(owners, resolve(args[0]), net, i)
+            if audit_signed and tag in ("*P", "*I"):
+                terminals.add(resolve(args[0]))
         else:
             _check(section in ("*CAP", "*RES") and tag.isdecimal() and int(tag) > 0
                    and int(tag) not in ids, f"unexpected or duplicate element at line {i}")
             ids.add(int(tag))
             kind = section[1]
             _check(len(args) == 3 or (kind == "C" and len(args) == 2), f"bad element at line {i}")
-            value = _value(args[-1], kind, units[kind])
+            token = args[-1]
+            if kind == "R" and token.startswith("-"):
+                _check(audit_signed is True and not token.startswith("-+"),
+                       f"Negative SPEF resistor at line {i}, requires a signed inventory")
+                value = -_value(token[1:], kind, units[kind])
+                _check(value < 0, f"Invalid signed resistor at line {i}")
+            else:
+                value = _value(token, kind, units[kind])
+            if kind == "C":
+                raw_caps += 1
+            elif audit_signed:
+                a, b = sorted((resolve(args[0]), resolve(args[1])))
+                degree[a] += 1
+                degree[b] += 1
+                parallels[a, b] += 1
+                if value < 0:
+                    negative.append((i, a, b, value))
             if kind == 'C' and len(args) == 3:
                 a, b = sorted([resolve(args[0]), resolve(args[1])])
                 _check(a != b, f"self-coupling at line {i}")
@@ -214,14 +252,28 @@ def _spef(path):
 
     # Mirrored coupling appears once per participating net in some writers.
     # Preserve parallel physical elements on the same pair of endpoints.
+    conflicts = 0
     for (a, b), entries in cross.items():
         x, y = owner(a), owner(b)
         counts = next(iter(entries.values()))
-        _check(set(entries) <= {x, y} and all(data == counts for data in entries.values()),
-               "inconsistent mirrored SPEF coupling")
+        _check(set(entries) <= {x, y}, "inconsistent mirrored SPEF coupling ownership")
+        if any(data != counts for data in entries.values()):
+            _check(audit_mirrors is True, "inconsistent mirrored SPEF coupling")
+            conflicts += 1
+            for n in {x, y}:
+                item = stats.nets[n]
+                item["mirrored_conflicts"] = item.get("mirrored_conflicts", 0) + 1
+            continue
         for value, count in counts.items():
             stats.add(x, stats.nets[x]["first_line"], "C", value, y, count)
-    return stats.done()
+    result = stats.done()
+    if conflicts:
+        # No unambiguous unique capacitance or element count exists. Do not
+        # publish the sum of just the matching pairs, even for unaffected nets.
+        result.update(mirrored_conflicts=conflicts, raw_capacitor_records=raw_caps)
+        for entry in (result, *stats.nets.values()):
+            entry.update(capacitors=None, capacitance_ff=None, coupling_capacitors=None, coupling_ff=None)
+    return result
 
 
 _ALIAS = re.compile(r'^(?:\*\|?|\.)?\s*NODENAME\s*(?:=\s*)?\(?\s*(\S+?)\s+(?:=\s*)?("[^"]+"|[^\s)]+)\s*\)?$', re.I)
@@ -407,28 +459,26 @@ def _spice(path, dspf, audit_signed=False):
             names = [canonical[root] for root in roots]
         peer = names[1] if len(names) == 2 and kind == 'C' else None
         stats.add(names[0], line, kind, value, peer)
-        if kind == 'R' and value < 0:
-            for row in (stats.result,stats.nets[names[0]]):
-                row['negative_resistors']=row.get('negative_resistors',0)+1
-                row['negative_resistance_ohm']=row.get('negative_resistance_ohm',0.)+value
-                row.setdefault('first_negative_line',line)
     return stats.done()
 
 
-def parse_netlist(path: Path, format: str, *, audit_signed=False) -> dict:
+def parse_netlist(path: Path, format: str, *, audit_signed=False, audit_mirrors=False) -> dict:
     """Read one complete extracted deck. Return fF, ohms and per-net detail.
 
     SPICE identifies a net by each connected component of non-ground nodes
     joined by resistors. DSPF uses explicit net boundaries and terminal names.
-    SPEF accepts distributed nets and scalar values only. Optional DSPF audit
+    SPEF accepts distributed nets and scalar values only. Optional DSPF/SPEF audit
     mode inventories negative resistor records for review, preserving signs.
+    SPEF mirror audits suppress capacitance totals on conflicting records.
     All other negative values, non-finite quantities and truncation fail closed.
     """
     _check(format in ("DSPF", "SPEF", "SPICE"), "supported formats: DSPF, SPEF, SPICE")
     path = Path(path)
     _check(path.is_file(), "expected a regular parasitic netlist")
     before = path.stat()
-    result = _spef(path) if format == "SPEF" else _spice(path, format == "DSPF", audit_signed)
+    _check(type(audit_mirrors) is bool and (not audit_mirrors or format == "SPEF"), "invalid mirror audit")
+    result = (_spef(path, audit_signed, audit_mirrors) if format == "SPEF"
+              else _spice(path, format == "DSPF", audit_signed))
     after = path.stat()
     _check((before.st_size, before.st_mtime_ns, before.st_ino) ==
            (after.st_size, after.st_mtime_ns, after.st_ino), "netlist changed during read")

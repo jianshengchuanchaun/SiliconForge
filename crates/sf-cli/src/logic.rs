@@ -13,7 +13,18 @@ use std::{
 pub fn supports(kind: &str) -> bool {
     matches!(
         kind,
-        "check-rtl" | "simulate-rtl" | "simulate-gate" | "equiv-synth" | "equiv-route"
+        "testbench"
+            | "four-rtl"
+            | "four-gate"
+            | "simulate-sdf"
+            | "verify-suite"
+            | "repair-logic"
+            | "localize"
+            | "check-rtl"
+            | "simulate-rtl"
+            | "simulate-gate"
+            | "equiv-synth"
+            | "equiv-route"
     )
 }
 
@@ -26,6 +37,11 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 fn options(kind: &str, args: &[OsString]) -> Result<()> {
+    let sim = kind.starts_with("simulate-")
+        || matches!(
+            kind,
+            "testbench" | "four-rtl" | "four-gate" | "verify-suite"
+        );
     let mut flags = std::collections::BTreeSet::new();
     for pair in args.chunks(2) {
         let [flag, val] = pair else {
@@ -33,16 +49,25 @@ fn options(kind: &str, args: &[OsString]) -> Result<()> {
         };
         let flag = flag.to_str().unwrap_or_default();
         let ok = match flag {
-            "--map" => kind.starts_with("equiv-"),
-            "--top" => kind == "simulate-rtl",
+            "--map" => kind.starts_with("equiv-") || kind == "verify-suite",
+            "--top" => matches!(kind, "testbench" | "four-rtl" | "simulate-rtl"),
             "--cycles" => {
-                kind.starts_with("simulate-")
-                    && val
-                        .to_str()
-                        .and_then(|s| s.parse::<u32>().ok())
-                        .is_some_and(|n| (1..=4096).contains(&n))
+                sim && val
+                    .to_str()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .is_some_and(|n| (1..=4096).contains(&n))
             }
-            "--vectors" => kind.starts_with("simulate-"),
+            "--vectors" => sim,
+            "--corner" | "--sdf" => matches!(kind, "verify-suite" | "simulate-sdf"),
+            "--proof" => kind == "localize",
+            "--reference" => kind == "repair-logic",
+            "--fault" => {
+                kind == "repair-logic"
+                    && matches!(
+                        val.to_str(),
+                        Some("wrong-gate" | "swap-outputs" | "missing-via")
+                    )
+            }
             _ => false,
         };
         if !ok || val.is_empty() || val.to_string_lossy().starts_with('-') || !flags.insert(flag) {
@@ -51,6 +76,11 @@ fn options(kind: &str, args: &[OsString]) -> Result<()> {
     }
     if flags.contains("--cycles") && flags.contains("--vectors") {
         return Err("The vector file already determines the cycle count".into());
+    }
+    if (kind == "repair-logic" && flags.contains("--reference") == flags.contains("--fault"))
+        || (kind == "localize" && !flags.contains("--proof"))
+    {
+        return Err("Provide exactly one authorized repair input or an existing proof".into());
     }
     Ok(())
 }
@@ -70,17 +100,51 @@ pub fn run(kind: &str, args: &[OsString]) -> Result<Value> {
     let [input, out, opts @ ..] = args else {
         return Err("Expected a logic input and new directory".into());
     };
+    options(kind, opts)?;
+    if kind == "verify-suite" {
+        return suite::verify(input.as_ref(), out.as_ref(), opts);
+    }
+    if kind == "repair-logic" {
+        return suite::repair(input.as_ref(), out.as_ref(), opts);
+    }
+    launch(kind, input.as_ref(), out.as_ref(), opts)
+}
+mod suite;
+fn launch(kind: &str, input: &Path, output: &Path, opts: &[OsString]) -> Result<Value> {
     let (script, schema, stage, rev) = match kind {
+        "testbench" => ("sim_four", "four", "bench", 0),
+        "four-rtl" => ("sim_four", "four", "rtl", 0),
+        "four-gate" => ("sim_four", "four", "gate", 1),
+        "simulate-sdf" => ("sdf", "sdf", "sdf", 3),
+        "repair-logic" => {
+            let rev = if opts[0] == "--reference"
+                && read(&input.join("r1/manifest.json"), 1 << 20)?
+                    != read(&Path::new(&opts[1]).join("r1/manifest.json"), 1 << 20)?
+            {
+                1
+            } else {
+                3
+            };
+            ("logic_repair", "logic-repair", "repair", rev)
+        }
+        "localize" => {
+            let proof = sf_db::read_json(&Path::new(&opts[1]).join("manifest.json"))?;
+            let rev = match proof["stage"].as_str() {
+                Some("syn") => 1,
+                Some("route") => 3,
+                _ => return Err("Expected a stage proof".into()),
+            };
+            ("localize", "localize", "localize", rev)
+        }
         "simulate-rtl" => ("simulate", "simulation", "rtl", 0),
         "simulate-gate" => ("simulate", "simulation", "gate", 1),
         "equiv-synth" => ("stage_formal", "stage-formal", "syn", 1),
         "equiv-route" => ("stage_formal", "stage-formal", "route", 3),
         _ => return Err("Expected check-rtl SOURCE.v".into()),
     };
-    options(kind, opts)?;
     let pin = || {
         if rev == 0 {
-            read(input.as_ref(), 1 << 20).map(|b| digest(&b))
+            read(input, 1 << 20).map(|b| digest(&b))
         } else {
             read(
                 &Path::new(input).join(format!("r{rev}/manifest.json")),
@@ -90,7 +154,6 @@ pub fn run(kind: &str, args: &[OsString]) -> Result<Value> {
         }
     };
     let expected = pin()?;
-    let output = Path::new(out);
     if output.try_exists().map_err(|e| e.to_string())? {
         return Err("Choose a new output directory".into());
     }
@@ -114,7 +177,11 @@ pub fn run(kind: &str, args: &[OsString]) -> Result<Value> {
     cmd.args(["-I", "-B", "-X", "utf8"])
         .arg(path)
         .stdin(Stdio::null());
-    if rev == 0 || stage == "gate" {
+    if kind == "localize" {
+        cmd.arg(input).arg(&opts[1]);
+    } else if matches!(kind, "simulate-sdf" | "repair-logic") {
+        cmd.arg(input);
+    } else if rev == 0 || stage == "gate" {
         cmd.arg(stage).arg(input);
     } else {
         cmd.arg(input).arg(stage);
@@ -129,11 +196,14 @@ pub fn run(kind: &str, args: &[OsString]) -> Result<Value> {
             cmd.env_remove(key);
         }
     }
-    let result = cmd
-        .arg(out)
-        .args(opts)
-        .output()
-        .map_err(|e| format!("Python 3: {e}"))?;
+    cmd.arg(output);
+    if kind != "localize" {
+        cmd.args(opts);
+    }
+    if kind == "repair-logic" {
+        cmd.arg("--restore-db");
+    }
+    let result = cmd.output().map_err(|e| format!("Python 3: {e}"))?;
     if !result.status.success() && (schema != "stage-formal" || result.stdout.is_empty()) {
         return Err(String::from_utf8_lossy(&result.stderr)
             .lines()
@@ -152,7 +222,10 @@ pub fn run(kind: &str, args: &[OsString]) -> Result<Value> {
     {
         return Err("Abnormal proof termination".into());
     }
-    if report == stored
+    // Standalone RTL simulations pin the source directly, without a DB
+    // revision. X/Z is valid simulation evidence even when no pass is possible.
+    if rev > 0
+        && report == stored
         && report["status"] == "INCONCLUSIVE"
         && report["binding"]["stage_head"].is_null()
     {
@@ -169,6 +242,31 @@ pub fn run(kind: &str, args: &[OsString]) -> Result<Value> {
         || pin()? != expected
     {
         return Err("Logic report or stage binding mismatch".into());
+    }
+    if kind == "simulate-sdf"
+        && report["binding"]["timing_head"]
+            != digest(&read(&input.join("r5/manifest.json"), 1 << 20)?)
+    {
+        return Err("SDF timing revision changed".into());
+    }
+    for pair in opts.chunks_exact(2) {
+        let key = match pair[0].to_str() {
+            Some("--vectors") => "vectors_sha256",
+            Some("--map") => "state_map_sha256",
+            Some("--sdf") => "sdf_sha256",
+            _ => continue,
+        };
+        if report["binding"][key] != digest(&read(Path::new(&pair[1]), 128 << 20)?) {
+            return Err("The analysis input changed".into());
+        }
+    }
+    if let Some(files) = report["files"].as_object() {
+        for (name, pin) in files {
+            let artifact = sf_db::safe_path(output, name)?;
+            if pin != &digest(&read(&artifact, 128 << 20)?) {
+                return Err("Logic artifact hash mismatch".into());
+            }
+        }
     }
     Ok(report)
 }

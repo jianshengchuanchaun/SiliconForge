@@ -81,6 +81,7 @@ fn inventory_ok(m: &Value, binding: &Value, c: &Corner) -> bool {
         .all(|k| hash(&m[*k]))
         && m["nets"].as_u64().is_some_and(|n| n > 0)
         && m.get("negative_resistors").is_none_or(|n| n == 0)
+        && m.get("mirrored_conflicts").is_none_or(|n| n == 0)
 }
 
 fn apply_review(t: &mut Value, replay: bool, mut reasons: BTreeSet<String>) -> Result<()> {
@@ -108,6 +109,80 @@ pub fn backannotate(
     profile: &Path,
     out: &Path,
     expected: Option<&str>,
+) -> Result<Value> {
+    run(root, profile, out, expected, None)
+}
+
+/// Bind both modes to the same r6 layout, extraction evidence and per-PVT RC maps.
+/// The ordinary backannotation API keeps its original single-mode artifacts.
+pub fn backannotate_mcmm(
+    root: &Path,
+    profile: &Path,
+    out: &Path,
+    expected: Option<&str>,
+    target: sf_sta::mcmm::Targets,
+) -> Result<Value> {
+    target.validate()?;
+    run(root, profile, out, expected, Some(target))
+}
+
+fn bind_matrix(matrix: &mut Value, timing: &Value, pins: &[Value]) -> Result<()> {
+    let mut reasons = BTreeSet::new();
+    for r in [matrix as &Value, timing] {
+        for why in r["review_reasons"]
+            .as_array()
+            .ok_or("Missing review records")?
+        {
+            reasons.insert(why.as_str().ok_or("Invalid review reason")?.to_owned());
+        }
+    }
+    let review = !reasons.is_empty() || timing["status"] == "INCONCLUSIVE";
+    let mut rows = BTreeSet::new();
+    for row in matrix["scenarios"]
+        .as_array_mut()
+        .ok_or("Missing MCMM scenarios")?
+    {
+        let c = pins
+            .iter()
+            .find(|p| p["corner"] == row["corner"] && p["spef_sha256"] == row["spef_sha256"])
+            .ok_or("Unbound scenario SPEF")?;
+        let mode = row["mode"]
+            .as_str()
+            .filter(|v| matches!(*v, "functional" | "stress"))
+            .ok_or("Unknown MCMM mode")?;
+        if !rows.insert((mode.to_owned(), c["corner"].as_str().ok_or("Missing PVT")?)) {
+            return Err("Duplicate MCMM scenario".into());
+        }
+        row["rc_corner"] = c["rc_corner"].clone();
+        row["inventory_sha256"] = c["inventory_sha256"].clone();
+        if review {
+            row["timing_status"] = row["status"].take();
+            row["status"] = "INCONCLUSIVE".into();
+            row["target_met"] = false.into();
+        }
+    }
+    if rows.len() != 2 * pins.len() || matrix["scenario_count"] != rows.len() {
+        return Err("Incomplete mode/PVT matrix".into());
+    }
+    if review {
+        matrix["status"] = "INCONCLUSIVE".into();
+        matrix["sta"] = "INCONCLUSIVE".into();
+        matrix["target_met"] = false.into();
+        for mode in ["functional", "stress"] {
+            matrix[mode]["status"] = "INCONCLUSIVE".into();
+        }
+    }
+    matrix["review_reasons"] = json!(reasons);
+    matrix["binding"] = timing["binding"].clone();
+    Ok(())
+}
+
+fn run(
+    root: &Path,
+    profile: &Path,
+    out: &Path,
+    expected: Option<&str>,
+    target: Option<sf_sta::mcmm::Targets>,
 ) -> Result<Value> {
     super::postfill::destination(root, out)?;
     let db = open(root)?;
@@ -235,13 +310,16 @@ pub fn backannotate(
     } else {
         "external_spef"
     });
-    let mut t = sf_sta::analyze_spef(
-        &synth,
-        &build,
-        &lib,
-        std::str::from_utf8(&sdc).map_err(|_| "Invalid timing constraints")?,
-        &maps,
-    )?;
+    let sdc = std::str::from_utf8(&sdc).map_err(|_| "Invalid timing constraints")?;
+    let (mut t, matrix) = if let Some(target) = target {
+        let (t, m) = sf_sta::mcmm::analyze_spef(&synth, &build, &lib, sdc, &maps, target)?;
+        (t, Some(m))
+    } else {
+        (
+            sf_sta::analyze_spef(&synth, &build, &lib, sdc, &maps)?,
+            None,
+        )
+    };
     let rc = t["parasitics"].clone();
     for corner in t["corners"]
         .as_array()
@@ -283,19 +361,52 @@ pub fn backannotate(
     apply_review(&mut t, replay, reasons)?;
     t["binding"] = binding.clone();
     let data = serde_json::to_vec(&t).map_err(|e| e.to_string())?;
-    let m = json!({"schema":"siliconforge.backannotate.v1","binding":binding,"top":synth["top"],
+    let mut m = json!({"schema":"siliconforge.backannotate.v1","binding":binding,"top":synth["top"],
         "estimated":true,"sta_backannotated":true,"external":!replay,"status":t["status"],
         "timing_status":t["timing_status"],"review_reasons":t["review_reasons"],"sources":pins,
         "setup_ns":t["setup"]["wns_ns"],"hold_ns":t["hold"]["wns_ns"],
         "nets":rc["nets"],"terminals":rc["terminals"],"coverage_pct":rc["coverage_pct"],
         "distinct_networks":rc["distinct_networks"],"corners":maps.len(),
         "files":{"timing.json":digest(&data),"plan.json":pin},"human_approval":"PENDING","release_allowed":false});
+    let mut matrix_bytes = None;
+    if let Some(mut matrix) = matrix {
+        bind_matrix(&mut matrix, &t, &pins)?;
+        let bytes = serde_json::to_vec(&matrix).map_err(|e| e.to_string())?;
+        m["schema"] = "siliconforge.backannotate-mcmm.v1".into();
+        m["files"]["mcmm.json"] = digest(&bytes).into();
+        m["functional_status"] = t["status"].clone();
+        for k in [
+            "status",
+            "sta",
+            "hold_ps",
+            "setup_ns",
+            "target_met",
+            "target",
+            "signoff",
+            "scenario_count",
+            "review_reasons",
+        ] {
+            m[k] = matrix[k].clone();
+        }
+        m["hold_ns"] = (matrix["hold_ps"].as_f64().ok_or("Missing Hold minimum")? / 1000.).into();
+        matrix_bytes = Some(bytes);
+    }
+    // Recheck the identities after the potentially long STA run.
+    for c in &ticket.corners {
+        pinned(parent, &c.spef, 128 << 20)?;
+        if let Some(file) = &c.inventory {
+            pinned(parent, file, 4 << 20)?;
+        }
+    }
     if open(root)?.current().head != r.head || read(profile, 1 << 20)? != raw {
         return Err("Timing head or plan changed".into());
     }
     fs::create_dir(out).map_err(|_| "Cannot reserve a new analysis directory")?;
     write(&out.join("timing.json"), &data)?;
     write(&out.join("plan.json"), &raw)?;
+    if let Some(bytes) = matrix_bytes {
+        write(&out.join("mcmm.json"), &bytes)?;
+    }
     write_json(&out.join("manifest.json"), &m)?;
     Ok(m)
 }
@@ -303,6 +414,43 @@ pub fn backannotate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matrix_binds_each_mode_and_propagates_operator_review() {
+        let rows = ["functional", "stress"].map(|mode| {
+            json!({
+                "mode":mode,"corner":"tt","spef_sha256":"r","status":"PASS","target_met":true
+            })
+        });
+        let pins =
+            [json!({"corner":"tt","rc_corner":"typ","spef_sha256":"r","inventory_sha256":"v"})];
+        let template = json!({"status":"TARGET_MET","scenario_count":2,"scenarios":rows,
+                              "review_reasons":[],"target_met":true});
+        let mut timing =
+            json!({"status":"PASS","review_reasons":[],"binding":{"verify_head":"head"}});
+        let mut good = template.clone();
+        bind_matrix(&mut good, &timing, &pins).unwrap();
+        assert_eq!(good["binding"], timing["binding"]);
+        assert_eq!(good["scenarios"][1]["rc_corner"], "typ");
+        assert_eq!(good["scenarios"][0]["inventory_sha256"], "v");
+        assert_eq!(good["target_met"], true);
+        timing["review_reasons"] = json!(["STACK_UNCONFIRMED"]);
+        let mut review = template.clone();
+        bind_matrix(&mut review, &timing, &pins).unwrap();
+        assert_eq!(review["status"], "INCONCLUSIVE");
+        assert_eq!(review["target_met"], false);
+        assert_eq!(review["scenarios"][1]["target_met"], false);
+        assert_eq!(review["scenarios"][0]["status"], "INCONCLUSIVE");
+        for (key, bad) in [
+            ("mode", "functional"),
+            ("corner", "ff"),
+            ("spef_sha256", "stale"),
+        ] {
+            let mut matrix = template.clone();
+            matrix["scenarios"][1][key] = bad.into();
+            assert!(bind_matrix(&mut matrix, &timing, &pins).is_err());
+        }
+    }
+
     #[test]
     fn review_is_consistent_across_all_corners() {
         let mut t = json!({"status":"PASS","review_reasons":[],"corners":[{"status":"PASS","timing_status":"PASS"},{"status":"PASS","timing_status":"PASS"}]});
@@ -341,6 +489,7 @@ mod tests {
             ("format", json!("DSPF")),
             ("release_allowed", json!(true)),
             ("negative_resistors", json!(1)),
+            ("mirrored_conflicts", json!(1)),
             ("receipt_sha256", json!(null)),
         ] {
             let prev = m[key].clone();

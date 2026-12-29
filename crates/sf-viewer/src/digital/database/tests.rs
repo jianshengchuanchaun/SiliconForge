@@ -1,6 +1,24 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn cross_probe_checks_source_and_units() {
+    let pin = "a".repeat(64);
+    let checked = "c".repeat(64);
+    let mut target = json!({"layout_sha256":pin,"checked_sha256":checked,"top":"dut",
+        "dbu_per_micron":1000,"bbox_dbu":[1,2,3,4],"label":"out"});
+    for sha in [&pin, &checked] {
+        let p = Probe::from_logic(&target, Some(sha), "dut", 0.001).unwrap();
+        assert_eq!(p.bounds, [1, 2, 3, 4]);
+        assert!(p.waiting());
+    }
+    assert!(Probe::from_logic(&target, Some(&pin), "child", 0.001).is_none());
+    assert!(Probe::from_logic(&target, Some(&pin), "dut", 0.01).is_none());
+    assert!(Probe::from_logic(&target, Some(&"b".repeat(64)), "dut", 0.001).is_none());
+    target["bbox_dbu"] = json!([1, 40, 3, 2]);
+    assert!(Probe::from_logic(&target, Some(&pin), "dut", 0.001).is_none());
+}
+
 fn status(rev: usize) -> Value {
     let entries:Vec<Value>=STEPS[..=rev].iter().enumerate().map(|(i,phase)|
         json!({"revision":i,"stage":phase,"actor":format!("agent{i}"),"head":format!("{i:064x}"),"parent":i.checked_sub(1).map(|p|format!("{p:064x}"))})).collect();
@@ -189,9 +207,10 @@ fn point_and_box_navigation_are_one_shot() {
     assert!(bounds(&json!({"at":[0.1,10]})).is_none());
     let mut p = Probe {
         id: "inst:u_d0".to_owned(),
+        path: None,
         bounds: bounds(&json!({"bbox":[8,10,28,40]})).unwrap(),
         um: 0.001,
-        jump: true,
+        stage: ProbeStage::Waiting,
     };
     let viewport = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 480.));
     let mut camera = Camera::default();
@@ -230,4 +249,157 @@ fn read_local_counter_database() {
     assert!(s.object.unwrap().unwrap()["link_count"].as_u64().unwrap() > 0);
     let p = read(&path, Some("inst:u_d0"), Some(&s.status["head"])).unwrap();
     assert!(bounds(&p.object.unwrap().unwrap()).is_some());
+}
+
+#[test]
+fn probe_boundary_logic_requires_real_hash_and_single_line_label() {
+    let pin = "b".repeat(64);
+    let check = |hash: &str, label: &str| {
+        let issue = json!({"layout_sha256":hash,"top":"dut","label":label,
+            "bbox_dbu":[-1,-2,3,4],"dbu_per_micron":2000});
+        Probe::from_logic(&issue, Some(hash), "dut", 0.0005)
+    };
+    assert!(check(&pin, "valid").is_some());
+    assert!(check(&"x".repeat(64), "valid").is_none());
+    for bad in ["", "  ", "p1\np2", "p1\tp2"] {
+        assert!(check(&pin, bad).is_none());
+    }
+}
+
+#[test]
+fn probe_boundary_database_rejects_overflow_and_malformed_point() {
+    for obj in [
+        json!({"at":[i64::MAX,0]}),
+        json!({"bbox":[i64::MIN,-1,2,3]}),
+        json!({"at":[0],"bbox":[0,1,2,3]}),
+        json!({"at":[1.5,1]}),
+        json!({"bbox":[0,3,1,2]}),
+    ] {
+        assert!(bounds(&obj).is_none(), "{obj}");
+    }
+    assert_eq!(bounds(&json!({"at":[-9,3]})), Some([-9, 3, -9, 3]));
+}
+
+#[test]
+fn probe_boundary_wait_for_real_viewport_and_preserve_integer_center() {
+    let mut p = Probe {
+        id: "via".into(),
+        path: None,
+        bounds: [i32::MIN as i64, -5, i32::MAX as i64, 4],
+        um: 0.0005,
+        stage: ProbeStage::Waiting,
+    };
+    let mut camera = Camera::default();
+    for hidden in [Rect::ZERO, Rect::NOTHING, Rect::EVERYTHING] {
+        p.focus(hidden, &mut camera);
+        assert!(p.waiting());
+        assert_eq!(camera.center, [0., 0.]);
+        assert_eq!(camera.zoom, 1.);
+    }
+    let view = Rect::from_min_size(egui::pos2(140., 45.), egui::vec2(372., 235.));
+    p.focus(view, &mut camera);
+    assert!(!p.waiting());
+    assert_eq!(camera.center, [-0.5, -0.5]);
+    assert!(camera.zoom > 0. && camera.zoom.is_finite());
+    for point in [[f64::from(i32::MIN), -5.], [f64::from(i32::MAX), 4.]] {
+        assert!(view.contains(camera.screen(view, point)));
+    }
+}
+
+#[test]
+fn probe_boundary_render_has_backing_and_elides_long_labels_in_both_themes() {
+    let ctx = egui::Context::default();
+    let mut probe = Probe {
+        id: "pin:".to_owned() + &"long_label/".repeat(40),
+        path: None,
+        bounds: [-8, -4, 8, 4],
+        um: 0.001,
+        stage: ProbeStage::Waiting,
+    };
+    let mut camera = Camera::default();
+    for dark in [false, true] {
+        ctx.set_visuals(if dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+        for dpi in [1., 1.5, 2.] {
+            ctx.set_pixels_per_point(dpi);
+            let view = Rect::from_min_size(egui::pos2(100., 35.), egui::vec2(258., 150.));
+            let expected = if dark {
+                Color32::WHITE
+            } else {
+                crate::theme::SHELL_PINK
+            };
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(940., 600.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let p = ctx
+                        .layer_painter(egui::LayerId::background())
+                        .with_clip_rect(view);
+                    probe.focus(view, &mut camera);
+                    probe.paint(&p, view, camera);
+                },
+            );
+            assert!(probe.visible());
+            let mut backing = false;
+            let mut ink = false;
+            let mut label = false;
+            for item in &out.shapes {
+                match &item.shape {
+                    egui::Shape::Rect(r) if r.stroke.width == 5. => {
+                        backing = r.stroke.color == Color32::from_rgb(32, 33, 36);
+                    }
+                    egui::Shape::Rect(r) if r.stroke.width == 2. => {
+                        ink = r.stroke.color == expected;
+                    }
+                    egui::Shape::Text(t) => {
+                        label = t.galley.elided
+                            && view.contains_rect(Rect::from_min_size(t.pos, t.galley.size()));
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                backing && ink && label,
+                "dark {dark}, dpi {dpi}: {backing}/{ink}/{label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn probe_boundary_exterior_drc_marker_and_offscreen_transition() {
+    let a = i64::from(i32::MAX) + 30;
+    let target = json!({"kind":"violation","bbox":[a,-120,a+7,-100]});
+    let mut probe = Probe {
+        id: "violation:3".into(),
+        path: None,
+        bounds: bounds(&target).unwrap(),
+        um: 0.0005,
+        stage: ProbeStage::Waiting,
+    };
+    let ctx = egui::Context::default();
+    let view = Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(640., 440.));
+    let mut camera = Camera::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        let painter = ctx
+            .layer_painter(egui::LayerId::background())
+            .with_clip_rect(view);
+        probe.focus(view, &mut camera);
+        assert_eq!(camera.center, [a as f64 + 3.5, -110.]);
+        probe.paint(&painter, view, camera);
+        assert!(probe.visible());
+        camera.pan(egui::vec2(2800., 0.));
+        probe.paint(&painter, view, camera);
+        assert!(!probe.visible());
+        probe.focus(view, &mut camera);
+        assert_ne!(camera.center, [a as f64 + 3.5, -110.]);
+    });
 }

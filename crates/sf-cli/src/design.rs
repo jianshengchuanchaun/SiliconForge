@@ -81,6 +81,82 @@ pub fn cli(args: &[OsString]) -> Result<Value> {
     match args {
         [op, rest @ ..] if crate::logic::supports(text(op)?) => crate::logic::run(text(op)?, rest),
         [op] if op == "modules" => Ok(modules()),
+        [op, d, plan, out, hold, setup] if op == "backannotate-mcmm" => {
+            sf_agent::backannotate_mcmm(
+                d.as_ref(),
+                plan.as_ref(),
+                out.as_ref(),
+                None,
+                sf_sta::mcmm::Targets {
+                    hold_ps: text(hold)?.parse().map_err(|_| "Expected hold in ps")?,
+                    setup_ns: text(setup)?.parse().map_err(|_| "Expected setup in ns")?,
+                },
+            )
+        }
+        [op, d, hold, setup, alt, pin] if op == "mcmm" => sf_agent::mcmm::analyze_with_sdc(
+            d.as_ref(),
+            text(hold)?.parse().map_err(|_| "Expected hold in ps")?,
+            text(setup)?.parse().map_err(|_| "Expected setup in ns")?,
+            alt.as_ref(),
+            text(pin)?,
+        ),
+        [op, d, hold, setup] if op == "mcmm" => sf_agent::mcmm::analyze(
+            d.as_ref(),
+            text(hold)?.parse().map_err(|_| "Expected hold in ps")?,
+            text(setup)?.parse().map_err(|_| "Expected setup in ns")?,
+        ),
+        [op, a, ar, ag, b, br, bg] if op == "layout-diff" => Ok(sf_agent::layout_diff::compare(
+            a.as_ref(),
+            text(ar)?,
+            text(ag)?,
+            b.as_ref(),
+            text(br)?,
+            text(bg)?,
+        )?
+        .summary()),
+        [op, d, out, target] if op == "plan-eco" => sf_agent::hold_eco::portfolio(
+            d.as_ref(),
+            Some(out.as_ref()),
+            text(target)?.parse().map_err(|_| "Expected Hold ps")?,
+        ),
+        [op, d, target] if op == "preview-eco" => sf_agent::hold_eco::portfolio(
+            d.as_ref(),
+            None,
+            text(target)?.parse().map_err(|_| "Expected Hold ps")?,
+        ),
+        [op, d, target] if op == "preview-hold" => {
+            let ps = text(target)?
+                .parse::<f64>()
+                .map_err(|_| "Expected a Hold target in ps")?;
+            sf_agent::hold_eco::preview(d.as_ref(), ps)
+        }
+        [op, d, out, target] if op == "plan-hold" => {
+            let ps = text(target)?
+                .parse::<f64>()
+                .map_err(|_| "Expected a Hold target in ps")?;
+            sf_agent::hold_eco::plan(d.as_ref(), out.as_ref(), ps)
+        }
+        [op, d, head, gds, stage, mode, corner @ ..] if op == "path-trace" && corner.len() <= 1 => {
+            let post = match text(stage)? {
+                "post" => true,
+                "pre" => false,
+                _ => return Err("Expected pre or post".into()),
+            };
+            let hold = match text(mode)? {
+                "hold" => true,
+                "setup" => false,
+                _ => return Err("Expected hold or setup".into()),
+            };
+            let path = sf_agent::trace::resolve(
+                d.as_ref(),
+                text(head)?,
+                text(gds)?,
+                post,
+                hold,
+                corner.first().map(|s| text(s)).transpose()?,
+            )?;
+            Ok(json!({"schema":"siliconforge.path-trace.v1","trace":path,"release_allowed":false}))
+        }
         [op, d, out] if op == "postfill" => sf_agent::postfill(d.as_ref(), out.as_ref()),
         [op, d, out, n] if op == "tune-postfill" => {
             sf_agent::tune_postfill(d.as_ref(), out.as_ref(), number(n)?)
@@ -184,7 +260,10 @@ impl AnalysisGrant {
                 &[
                     db.as_os_str().to_owned(),
                     self.out.as_os_str().to_owned(),
-                    if self.kind == "simulate-gate" {
+                    if matches!(
+                        self.kind.as_str(),
+                        "simulate-gate" | "four-gate" | "simulate-sdf" | "verify-suite"
+                    ) {
                         "--vectors"
                     } else {
                         "--map"
@@ -208,7 +287,9 @@ impl AnalysisGrant {
         let observed = match self.kind.as_str() {
             "power" | "backannotate" => &result["binding"]["profile_sha256"],
             "formal" | "equiv-synth" | "equiv-route" => &result["binding"]["state_map_sha256"],
-            "simulate-gate" => &result["binding"]["vectors_sha256"],
+            "verify-suite" | "four-gate" | "simulate-sdf" | "simulate-gate" => {
+                &result["binding"]["vectors_sha256"]
+            }
             "pex" | "pex-routed" => &result["receipt_sha256"],
             "hold-eco" | "power-eco" | "access-eco" => &result["policy_sha256"],
             _ => return Err("Unknown analysis".into()),
@@ -224,8 +305,8 @@ impl AnalysisGrant {
             json!({"analysis":self.kind,"head":self.head,"status":result["status"],
             "input_sha256":observed,"release_allowed":false,"manifest_sha256":
                 sf_core::sha256::digest(&std::fs::read(self.out.join("manifest.json")).map_err(|e| e.to_string())?),
-            "metrics":(["proved","comparisons","cycles","mismatches","stage","ir_violations","em_violations","max_drop_mv",
-                "max_em_utilization","nets","resistors","capacitors","sta_backannotated","extraction_stage","project_sha256","candidate_sha256","timing_status","coverage_pct","corners","distinct_networks","setup_ns","hold_ns"]
+            "metrics":(["proved","comparisons","cycles","mismatches","stage","unknown_samples","logic_status","timing_status","physical_status","timing_scope","review_reasons","timing_violations","ir_violations","em_violations","max_drop_mv",
+                "max_em_utilization","nets","resistors","capacitors","sta_backannotated","extraction_stage","project_sha256","candidate_sha256","coverage_pct","corners","distinct_networks","setup_ns","hold_ns"]
                 .into_iter().filter_map(|k| result.get(k).map(|v|(k.to_owned(),v.clone()))).collect::<serde_json::Map<String,Value>>()) }),
         )
     }
@@ -257,6 +338,9 @@ impl Session {
                             | "equiv-synth"
                             | "equiv-route"
                             | "simulate-gate"
+                            | "four-gate"
+                            | "simulate-sdf"
+                            | "verify-suite"
                             | "power"
                             | "pex"
                             | "pex-routed"
@@ -266,7 +350,7 @@ impl Session {
                             | "access-eco"
                     )
                     && db.current().revision
-                        >= if kind == "equiv-synth" || kind == "simulate-gate" {
+                        >= if matches!(text(kind)?, "equiv-synth" | "simulate-gate" | "four-gate") {
                             1
                         } else if kind == "equiv-route" {
                             3
@@ -276,7 +360,10 @@ impl Session {
                             || kind == "access-eco"
                         {
                             6
-                        } else if kind == "hold-eco" {
+                        } else if matches!(
+                            text(kind)?,
+                            "verify-suite" | "simulate-sdf" | "hold-eco"
+                        ) {
                             5
                         } else {
                             4

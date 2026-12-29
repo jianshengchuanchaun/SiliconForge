@@ -1,5 +1,6 @@
 //! Native launcher for the trusted sibling CLI. Only explicit user actions start a check.
 use super::{ACCENT, App, MUTED, egui, sha256::digest};
+use crate::theme;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -867,22 +868,24 @@ impl Panel {
         }
     }
     fn settings(&mut self, ui: &mut egui::Ui, doc: Arc<sf_gds::Document>, sha: Option<String>) {
+        theme::section(ui, "PDK 配置");
         ui.horizontal_wrapped(|ui| {
-            let file = if ui.button("Open profile…").clicked() {
+            let file = if ui.add(theme::primary(ui, "打开配置…")).clicked() {
                 rfd::FileDialog::new()
-                    .add_filter("PDK profile", &["json"])
+                    .add_filter("PDK 配置", &["json"])
                     .pick_file()
-            } else if ui.button("Layer map…").clicked() {
+            } else if ui.button("导入图层映射…").clicked() {
                 rfd::FileDialog::new()
-                    .set_title("Four-column Stream map")
-                    .add_filter("Layer map", &["layermap", "map"])
+                    .set_title("选择四列 Stream 图层映射")
+                    .add_filter("图层映射", &["layermap", "map"])
                     .pick_file()
-            } else if ui.button("Open folder…").clicked() {
+            } else if ui.button("打开目录…").clicked() {
                 rfd::FileDialog::new()
-                    .set_title("Select a folder containing profile.json")
+                    .set_title("选择包含 profile.json 的目录")
                     .pick_folder()
             } else if ui
-                .add_enabled(self.profile.is_some(), egui::Button::new("Reload"))
+                .add_enabled(self.profile.is_some(), egui::Button::new("重新加载"))
+                .on_disabled_hover_text("请先打开配置或图层映射。")
                 .clicked()
             {
                 self.profile.as_ref().map(|kit| kit.path.clone())
@@ -898,7 +901,7 @@ impl Panel {
             if kit.map_only() && sha.as_deref() != kit.info["reference_sha256"].as_str() {
                 ui.colored_label(
                     crate::theme::color(ui, WARN),
-                    "Different layout. Reload the map to check this file.",
+                    "当前版图已变更。请重新加载图层映射。",
                 );
                 return;
             }
@@ -907,19 +910,21 @@ impl Panel {
                 return;
             }
         } else if !self.busy() {
-            ui.label("Choose a trusted profile.json or the folder containing it.");
-            ui.small("Requires the bundled CLI, Python 3 and verification scripts.");
+            ui.label("尚未加载 PDK。请选择可信的 profile.json 或包含该文件的目录。");
+            ui.small("图层映射仅供查看。运行检查需要随附的命令行工具、验证脚本和 Python 3。");
         }
+        ui.add_space(6.);
         ui.separator();
+        theme::section(ui, "运行环境");
         ui.horizontal(|ui| {
-            ui.label("EDA host");
+            ui.label("EDA 主机");
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut self.host)
                         .hint_text(if full {
-                            "user@host required"
+                            "全片检查需填写 user@host"
                         } else {
-                            "user@host or blank for local Calibre"
+                            "user@host，留空使用本机 Calibre"
                         })
                         .desired_width(f32::INFINITY),
                 )
@@ -930,14 +935,21 @@ impl Panel {
             }
         });
         if !self.host.trim().is_empty() {
-            ui.small(if full {"Run sends the layout and optional LVS source over SSH. Use an authorized host only."} else {"Run sends design and process inputs over SSH. Use an authorized host only."});
+            ui.colored_label(
+                theme::palette(ui).warn,
+                if full {
+                    "运行时将通过 SSH 发送版图和所选的 LVS 源网表。请仅使用已获授权的主机。"
+                } else {
+                    "运行时将通过 SSH 发送设计和工艺输入文件。请仅使用已获授权的主机。"
+                },
+            );
         }
         if full {
             ui.horizontal_wrapped(|ui| {
                 let kit = self.profile.as_ref().unwrap();
-                if ui.button("Choose netlist…").clicked() {
+                if ui.button("选择网表…").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_title("Matching reference CDL or SPICE netlist")
+                        .set_title("选择匹配的 CDL 或 SPICE 参考网表")
                         .pick_file()
                     {
                         let profile = kit.path.clone();
@@ -956,11 +968,11 @@ impl Panel {
                             .to_string_lossy()
                             .as_ref(),
                     );
-                    if ui.button("Use profile").clicked() {
+                    if ui.button("使用配置中的网表").clicked() {
                         self.set_profile(kit.path.clone(), self.host.clone());
                     }
                 } else if kit.lvs_ready() {
-                    ui.label("Profile reference netlist ready");
+                    ui.label("配置中的参考网表已就绪");
                 }
             });
         }
@@ -980,10 +992,12 @@ impl Panel {
             && input.cell == kit.info["cell"]
             && kit.info["reference_sha256"] != input.sha
         {
-            ui.small("Same top, revised GDS. Create a private profile with the same PDK. Choose a fresh LVS source afterwards.");
-            if ui.button("Bind this revision to the PDK…").clicked()
+            ui.small(
+                "顶层名称相同，但 GDS 已修改。可用同一 PDK 新建私有配置，再选择新的 LVS 源网表。",
+            );
+            if ui.button("将本修订绑定到 PDK…").clicked()
                 && let Some(parent) = rfd::FileDialog::new()
-                    .set_title("Parent folder for a new revision profile")
+                    .set_title("选择新修订配置的父目录")
                     .pick_folder()
             {
                 let path = kit.path.clone();
@@ -1025,12 +1039,16 @@ impl Panel {
         if !kit.lvs_ready() {
             ui.colored_label(
                 crate::theme::color(ui, WARN),
-                "Missing reference netlist. Select a matching CDL or SPICE source to enable LVS.",
+                "缺少参考网表。选择匹配的 CDL 或 SPICE 源网表后可运行 LVS。",
             );
         }
         let mut requested = None;
         ui.horizontal_wrapped(|ui| {
-            for (mode, caption) in [("drc", "Run DRC"), ("lvs", "Run LVS"), ("both", "Run both")] {
+            for (mode, caption) in [
+                ("drc", "运行 DRC"),
+                ("lvs", "运行 LVS"),
+                ("both", "运行 DRC 和 LVS"),
+            ] {
                 let enabled =
                     current.is_some() && warning.is_none() && (mode == "drc" || kit.lvs_ready());
                 if ui
@@ -1100,19 +1118,19 @@ impl App {
         {
             ui.separator();
             ui.horizontal(|ui| {
-                ui.strong("Local runs for this layout");
-                if ui.small_button("Refresh").clicked() {
+                theme::section(ui, "当前版图的本机记录");
+                if ui.small_button("刷新").clicked() {
                     self.pdk.refresh_recent(current.as_ref());
                 }
             });
             if self.pdk.recent.is_empty() {
-                ui.weak("No matching runs yet.");
+                ui.weak("暂无匹配的运行记录。");
             }
             for (path, line) in &self.pdk.recent {
                 ui.horizontal_wrapped(|ui| {
                     ui.monospace(line);
                     if (path.ends_with("result.json") || path.ends_with("reviewed.json"))
-                        && ui.small_button("Review…").clicked()
+                        && ui.small_button("复核…").clicked()
                     {
                         existing = Some(path.clone());
                     }
@@ -1134,14 +1152,23 @@ impl App {
         }
         let mut review = false;
         let mut existing = None;
-        egui::Window::new("PDK & verification")
+        theme::tool_window(ctx, "PDK & verification", "工艺库与物理验证")
             .open(&mut open)
-            .default_size([620., 540.])
+            .default_size([
+                620.,
+                if self.pdk.profile.is_some() {
+                    540.
+                } else {
+                    260.
+                },
+            ])
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(&self.name);
-                    ui.colored_label(crate::theme::color(ui, ACCENT), &self.cell.0);
+                    theme::section(ui, &self.name);
+                    ui.colored_label(theme::palette(ui).muted, "当前单元");
+                    let cell = ui.colored_label(theme::palette(ui).accent, &self.cell.0);
+                    theme::active_line(ui, cell.rect.expand2(egui::vec2(0., 3.)));
                     if let Some(input) = &current {
                         ui.monospace(format!(
                             "SHA-256 {}…",
@@ -1152,12 +1179,12 @@ impl App {
                 if self.dirty {
                     ui.colored_label(
                         crate::theme::color(ui, WARN),
-                        "Unsaved edits. Save a copy or undo the changes.",
+                        "版图有未保存的修改。请另存副本或撤销修改。",
                     );
                 } else if current.is_none() {
                     ui.colored_label(
                         crate::theme::color(ui, WARN),
-                        "Open or save a GDS file before running checks.",
+                        "运行检查前，请先打开或保存 GDS 文件。",
                     );
                 }
                 ui.separator();
@@ -1187,7 +1214,7 @@ impl App {
                     if job.stale {
                         ui.colored_label(
                             crate::theme::color(ui, WARN),
-                            "Design changed. This background result will not be attached.",
+                            "设计已变更，本次后台结果不会关联到当前版图。",
                         );
                     }
                 }
