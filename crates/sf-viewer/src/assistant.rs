@@ -6,44 +6,6 @@ use sf_core::CellId;
 use sf_gds::Document;
 use std::{path::Path, sync::mpsc};
 
-pub fn fonts(ctx: &Context) {
-    let windows = std::env::var_os("WINDIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
-    let candidates = [
-        windows.join("Fonts/msyh.ttc"),
-        windows.join("Fonts/simhei.ttf"),
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into(),
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc".into(),
-    ];
-    if let Some(data) = candidates.iter().find_map(|p| std::fs::read(p).ok()) {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts
-            .font_data
-            .insert("cjk".into(), egui::FontData::from_owned(data).into());
-        for family in fonts.families.values_mut() {
-            family.push("cjk".into());
-        }
-        // Use the system's hinted Latin family and code font when available.
-        for (file, key, family) in [
-            ("segoeui.ttf", "system-ui", egui::FontFamily::Proportional),
-            ("consola.ttf", "system-code", egui::FontFamily::Monospace),
-        ] {
-            if let Ok(bytes) = std::fs::read(windows.join("Fonts").join(file)) {
-                fonts
-                    .font_data
-                    .insert(key.into(), egui::FontData::from_owned(bytes).into());
-                fonts
-                    .families
-                    .entry(family)
-                    .or_default()
-                    .insert(0, key.into());
-            }
-        }
-        ctx.set_fonts(fonts);
-    }
-}
-
 type Reply = Result<Value, String>;
 #[derive(Default)]
 pub struct Assistant {

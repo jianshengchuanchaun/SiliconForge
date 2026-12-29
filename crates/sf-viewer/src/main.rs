@@ -4,6 +4,7 @@ mod automation;
 mod browser;
 mod canvas;
 mod digital;
+mod fonts;
 mod large;
 mod layout_chat;
 mod locator;
@@ -454,7 +455,26 @@ fn main() -> eframe::Result {
         "SiliconForge Studio",
         options,
         Box::new(|cc| {
-            assistant::fonts(&cc.egui_ctx);
+            fonts::install(&cc.egui_ctx);
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            let mut style = (*cc.egui_ctx.style()).clone();
+            style.visuals = egui::Visuals::dark();
+            style.visuals.panel_fill = BG;
+            style.visuals.window_fill = BG;
+            style.visuals.extreme_bg_color = CANVAS;
+            style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(207, 218, 230);
+            style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(42, 52, 68);
+            style.visuals.selection.bg_fill = Color32::from_rgb(31, 84, 84);
+            style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
+            style.spacing.button_padding = egui::vec2(10., 6.);
+            style.spacing.item_spacing = egui::vec2(6., 6.);
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
+            cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
             let (launch, legacy) = studio::Launch::parse(std::env::args_os().skip(1));
             let mut app = if launch.direct {
                 App::demo()
